@@ -4,6 +4,16 @@ All notable changes to Reevik are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.0] — 2026-12-03
+
+### Changed
+
+- **New app icon** — a quill on a charcoal tile replaces the owl in the Dock,
+  Finder and the `.dmg`, sized like other Mac apps' icons. About and the opening
+  screen show the quill on its own.
+- The README shows short demos of collaborative editing with the agent and of
+  diacritic restoration.
+
 ## [1.7.0] — 2026-11-11
 
 The first stable release: everything from the 1.x betas, no longer marked beta.

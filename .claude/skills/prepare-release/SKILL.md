@@ -45,7 +45,7 @@ the lockfiles keep tooling quiet; the badge is what people see on GitHub.
 | `src-tauri/tauri.conf.json` | `"version"` — this becomes the bundle's `CFBundleShortVersionString` and the `.dmg` filename |
 | `src-tauri/Cargo.toml` | `version` under `[package]` (not any dependency's) |
 | `src-tauri/Cargo.lock` | the `version` line directly under `name = "markdown-editor"` |
-| `README.md` | the shields.io version badge URL, which *does* carry the `.beta` suffix |
+| `README.md` | the "GET x.y.z" badge (`badge/GET%20x.y.z-…`) **and** the `releases/tag/vx.y.z` link wrapped around it |
 
 Precision matters more than cleverness here: `1.0.0` appears in unrelated
 dependency entries in both lockfiles, so anchor edits to the surrounding
@@ -58,7 +58,7 @@ Verify with a single sweep before moving on:
 grep -n '"version"' package.json src-tauri/tauri.conf.json
 grep -n -A1 'name = "markdown-editor"' src-tauri/Cargo.lock
 sed -n '1,10p' package-lock.json
-grep -n 'badge/version' README.md
+grep -n 'badge/GET%20\|releases/tag/' README.md
 cargo metadata --no-deps --manifest-path src-tauri/Cargo.toml --format-version 1 | python3 -c "import json,sys; print([(p['name'],p['version']) for p in json.load(sys.stdin)['packages']])"
 ```
 
@@ -71,15 +71,16 @@ The About page (**Reevik ▸ About Reevik**) asks the backend for its version,
 and that string is derived, not hardcoded — `src-tauri/src/lib.rs`:
 
 ```rust
-pub const DISPLAY_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), ".beta");
+pub const DISPLAY_VERSION: &str = env!("CARGO_PKG_VERSION");   // stable since 1.7.0
 ```
 
 So bumping `Cargo.toml` updates the UI automatically — **no code change is
 needed for a normal bump**, and the user should be told that rather than left
 wondering whether the UI was missed.
 
-The one case that does need an edit is a channel change: going stable means
-dropping the `concat!(…, ".beta")` down to `env!("CARGO_PKG_VERSION")`, and a
+The one case that does need an edit is a channel change: going back to a beta means
+wrapping it as `concat!(env!("CARGO_PKG_VERSION"), ".beta")` (and going stable
+again means removing that), and a
 different label (`.rc1`) means changing the suffix. Grep for `DISPLAY_VERSION`
 to confirm the line hasn't moved before editing it.
 
