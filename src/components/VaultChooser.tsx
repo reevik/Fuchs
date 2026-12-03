@@ -159,8 +159,8 @@ export default function VaultChooser({ onOpen }: Props) {
   );
 }
 
-/** The transparent owl. The Dock uses the same artwork on a tile
- *  (src-tauri/app-icon.png); on the launcher's own background the bare owl
+/** The transparent quill. The Dock uses the same artwork on its black tile
+ *  (src-tauri/app-icon.png); on the launcher's own background the bare quill
  *  reads better than a tile within a page. */
 function AppLogo() {
   return <img src="/app-logo.png" width={88} height={88} alt="Reevik" className="mx-auto" draggable={false} />;
