@@ -165,7 +165,7 @@ GitHub prerelease. The tag goes on `main`.
 After pushing it, the published release can be checked without `gh`:
 
 ```bash
-curl -s 'https://api.github.com/repos/reevik/reevik-markdown-app/releases?per_page=3'
+curl -s 'https://api.github.com/repos/reevik/reeviks-markdown-app/releases?per_page=3'
 ```
 
 A short summary at the end helps: the version, the files touched, the changelog
