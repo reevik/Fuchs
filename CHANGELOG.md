@@ -1,8 +1,41 @@
 # Changelog
 
-All notable changes to Reevik are recorded here. The format follows
+All notable changes to Fuchs (called Reevik until 1.8.0) are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [semantic versioning](https://semver.org/spec/v2.0.0.html).
+
+## [2.0.0] — 2026-12-04
+
+Reevik is now **Fuchs**, and its AI features run in
+[Paw](https://github.com/reevik/Paw/releases/latest).
+
+### Changed
+
+- **The app is called Fuchs** — in the window, menus, About, the Dock and the
+  `.dmg` name. Your vaults, notes and settings carry over.
+- **AI runs in Paw (1.2.0 or later).** The Editorial chat, Analyze, rephrasing,
+  accents, translation, rating and Reorganize use the providers you connect in
+  Paw — Anthropic, GitHub Copilot, ChatGPT, OpenRouter or Ollama. Fuchs no longer
+  calls the Claude CLI or Copilot CLI or keeps API keys of its own.
+- **Settings › AI** picks the model from the ones Paw has connected; with no
+  choice, Fuchs uses Paw's default.
+- **The Editorial chat remembers each note's conversation**, and the thread
+  follows the note when it's renamed, moved or reorganized.
+- **New app icon** — the quill in a frame, sized like Paw's.
+
+### Added
+
+- **Themes.** Settings › Appearance offers Light, Dark or System, with five built-in
+  themes for each and your own imported from iTerm (`.itermcolors`) or Ghostty
+  theme files. Charts and diagrams redraw in the theme's colours.
+- **Window opacity**, which the native blur behind the window follows.
+- A notice, and a hint in the AI panels, when Paw isn't running, is too old or
+  has no model yet — with buttons to open, get or update Paw.
+- The Settings window can be dragged by its background.
+
+### Removed
+
+- **Find references** is off for now: Paw has no web search.
 
 ## [1.8.0] — 2026-12-03
 
