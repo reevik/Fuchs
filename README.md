@@ -1,11 +1,13 @@
 <p align="center">
-  <img src="src-tauri/icons/128x128@2x.png" width="128" height="128" alt="Reevik icon">
+  <img src="src-tauri/icons/128x128@2x.png" width="128" height="128" alt="Fuchs icon">
 </p>
 
-<h1 align="center">Reevik's Markdown Editor</h1>
+<h1 align="center">Fuchs</h1>
 
 <p align="center">
-<b>A Markdown editor for macOS — Live preview embedded charts and diagrams, and a built-in Claude writing agent. (Claude Code or Copilot CLI required)</b>
+<b>A Markdown editor for macOS — Live preview embedded charts and diagrams, and a built-in writing agent.</b>
+<br>
+<sub>The AI features need <a href="https://github.com/reevik/Paw"><b>Paw</b></a> 1.2.0 or later, running on the same Mac.</sub>
 </p>
 
 <p align="center">
@@ -30,15 +32,20 @@
 
 ### An AI that works on the note, not beside it
 
-Claude, through your local **`claude` CLI** (no API key needed) or your own
-**Anthropic API key** — or **GitHub Copilot**.
+> **Requires [Paw](https://github.com/reevik/Paw) 1.2.0 or later.** Fuchs has no AI
+> of its own: every AI feature below runs in Paw, on the same Mac. Paw keeps your
+> sign-ins and keys — Anthropic, GitHub Copilot, ChatGPT, OpenRouter, Ollama, or your
+> own OpenAI-compatible server — so Fuchs needs none. Without Paw, Fuchs is a complete
+> Markdown editor; the AI panel says Paw is missing and links to it.
+
+Pick the model in Fuchs's Settings › AI, from the providers connected in Paw.
 
 - **Editorial chat** (`⌘⇧E`) — talk the note through with the agent. Ask it to add,
   change or remove something and it edits the note directly, as a single `⌘Z`.
+  Each note has its own conversation, and it follows the note when you rename or
+  move it.
 - **Analyze** (`⌘⇧A`) — a quality score for clarity, structure, grammar and tone,
   and specific edits you apply with a click.
-- **Find references** (`⌘⇧F`) — searches the web for papers, documentation and
-  articles on your topic; every citation comes from a real search result.
 - **Rephrase, restore diacritics, translate** (`⌘⇧R`, `⌘⇧D`, `⌘⇧T`) on any
   selection. Diacritic restoration is checked to change accents and nothing else.
 
@@ -84,8 +91,13 @@ stale. `|2` caps the depth; `include-headers=2` adds each note's headings, linke
 
 ## Getting started
 
-Download the latest artifact from releases and install it. Recent changes are in
-the [changelog](CHANGELOG.md).
+1. Download the latest Fuchs release and install it. Recent changes are in the
+   [changelog](CHANGELOG.md).
+2. For the AI features, install [**Paw**](https://github.com/reevik/Paw/releases/latest)
+   (1.2.0 or later), open it, and connect a provider in Paw's Settings › Agents.
+   Paw has to be running while you use them; Fuchs talks to it over a local socket
+   that only your user account can open.
+3. In Fuchs, open Settings › AI and pick a model (or keep Paw's default).
 
 > The build is ad-hoc signed rather than notarised, so macOS warns on first launch — right-click → **Open**.
 
@@ -104,9 +116,9 @@ npm run tauri build   # produce a .app and .dmg
 Licensed under the Apache License, Version 2.0 — see [LICENSE](LICENSE) for the
 full text, also available at <https://www.apache.org/licenses/LICENSE-2.0>.
 
-Reevik bundles open-source packages under their own licences (mostly MIT,
+Fuchs bundles open-source packages under their own licences (mostly MIT,
 Apache-2.0, BSD and ISC). The app lists every one, with its licence text, under
-**Reevik ▸ About Reevik**; see also [NOTICE](NOTICE).
+**Fuchs ▸ About Fuchs**; see also [NOTICE](NOTICE).
 
 Unless required by applicable law or agreed to in writing, software distributed
 under the Licence is distributed on an **"AS IS" BASIS, WITHOUT WARRANTIES OR

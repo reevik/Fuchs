@@ -1,87 +1,99 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { useQueryClient } from "@tanstack/react-query";
-import CliLoginHint from "./CliLoginHint";
 import Markdown from "./Markdown";
+import PawHint from "./PawHint";
 import Spinner from "./Spinner";
 import { preview, splitReply, type AgentEdit, type EditOutcome } from "../lib/agentEdits";
-import { chat, CLI_NOT_LOGGED_IN } from "../lib/api";
+import { chat, chatThread, clearChat, pawProblem, saveChatThread } from "../lib/api";
 import type { ChatMessage } from "../lib/types";
 
 interface Props {
-  /** Storage key scope: one conversation per vault. */
-  vaultPath: string;
+  /** The open note: each note has its own conversation. */
   path: string | null;
   content: string;
   noBackend: boolean;
-  /** The panel shows the login hint itself; the chat only adjusts its prompt. */
-  loggedOut: boolean;
   /** Apply the agent's edits to the note it was asked about. */
   onApplyEdits: (notePath: string, edits: AgentEdit[]) => EditOutcome;
   /** Insert markdown at the cursor, so a reply can go straight into the note. */
   onInsertText: (markdown: string) => void;
 }
 
-const STORE_KEY = "ai.chat";
-
-/** How many turns travel with each send. The backend is stateless, so the whole
- *  transcript is replayed every time — an unbounded thread would eventually cost
- *  a fortune and overflow the context window, so only the recent tail goes. */
-const SEND_WINDOW = 24;
-
-/** Keep the on-disk thread from growing without limit; the user still sees far
- *  more history than is ever sent. */
+/** Keep a note's shown thread from growing without limit. Paw keeps (and
+ *  compacts) the conversation the agent sees on its own. */
 const KEEP_MESSAGES = 200;
 
-function loadThread(vault: string): ChatMessage[] {
-  try {
-    const raw = localStorage.getItem(`${STORE_KEY}:${vault}`);
-    const stored: unknown = raw ? JSON.parse(raw) : null;
-    if (!Array.isArray(stored)) return [];
-    return stored.filter(
-      (m): m is ChatMessage =>
-        !!m &&
-        typeof m === "object" &&
-        typeof (m as ChatMessage).content === "string" &&
-        ((m as ChatMessage).role === "user" || (m as ChatMessage).role === "assistant"),
-    );
-  } catch {
-    return [];
-  }
+/** Threads read this run, by note: switching back to a note needs no reload,
+ *  and a reply that lands after the author moved on still goes to its note. */
+const threads = new Map<string, ChatMessage[]>();
+
+function isMessage(m: unknown): m is ChatMessage {
+  return (
+    !!m &&
+    typeof m === "object" &&
+    typeof (m as ChatMessage).content === "string" &&
+    ((m as ChatMessage).role === "user" || (m as ChatMessage).role === "assistant")
+  );
 }
 
-function saveThread(vault: string, messages: ChatMessage[]) {
-  try {
-    localStorage.setItem(`${STORE_KEY}:${vault}`, JSON.stringify(messages.slice(-KEEP_MESSAGES)));
-  } catch (e) {
-    // The thread stays usable for this session; it just won't survive a restart.
-    console.error(e);
-  }
+function fileName(path: string): string {
+  return path.split("/").pop() ?? path;
 }
 
-export default function EditorialChat({
-  vaultPath,
-  path,
-  content,
-  noBackend,
-  loggedOut,
-  onApplyEdits,
-  onInsertText,
-}: Props) {
-  const qc = useQueryClient();
-  const [messages, setMessages] = useState<ChatMessage[]>(() => loadThread(vaultPath));
+export default function EditorialChat({ path, content, noBackend, onApplyEdits, onInsertText }: Props) {
+  const [messages, setMessages] = useState<ChatMessage[]>(() => (path ? threads.get(path) ?? [] : []));
   const [input, setInput] = useState("");
-  const [pending, setPending] = useState(false);
+  /** The note a reply is on its way for; one at a time. */
+  const [pendingNote, setPendingNote] = useState<string | null>(null);
   /** The reply as it streams in, before it becomes a settled message. */
   const [streaming, setStreaming] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ note: string; text: string } | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
   const [copied, setCopied] = useState<number | null>(null);
 
   const logRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
-  useEffect(() => saveThread(vaultPath, messages), [vaultPath, messages]);
+  // The note is read at send time rather than captured in a callback, so a reply
+  // never answers against text the author has since changed.
+  const noteRef = useRef({ path, content });
+  noteRef.current = { path, content };
+  const pendingRef = useRef(pendingNote);
+  pendingRef.current = pendingNote;
+
+  // Each note shows its own thread.
+  useEffect(() => {
+    setConfirmClear(false);
+    if (!path) {
+      setMessages([]);
+      return;
+    }
+    const known = threads.get(path);
+    if (known) {
+      setMessages(known);
+      return;
+    }
+    setMessages([]);
+    let current = true;
+    chatThread(path)
+      .then((stored) => {
+        const thread = stored.filter(isMessage);
+        // A reply may have come in meanwhile.
+        if (!threads.has(path)) threads.set(path, thread);
+        if (current) setMessages(threads.get(path) ?? thread);
+      })
+      .catch((e) => console.error(e));
+    return () => {
+      current = false;
+    };
+  }, [path]);
+
+  /** Change a note's thread: kept here, saved, and shown if it's the open note. */
+  function update(note: string, change: (prev: ChatMessage[]) => ChatMessage[]) {
+    const next = change(threads.get(note) ?? []).slice(-KEEP_MESSAGES);
+    threads.set(note, next);
+    if (noteRef.current.path === note) setMessages(next);
+    saveChatThread(note, next).catch((e) => console.error(e));
+  }
 
   useLayoutEffect(() => {
     const el = inputRef.current;
@@ -90,23 +102,22 @@ export default function EditorialChat({
     el.style.height = `${el.scrollHeight}px`;
   }, [input]);
 
-  // The note is read at send time rather than captured in a callback, so a reply
-  // never answers against text the author has since changed.
-  const noteRef = useRef({ path, content });
-  noteRef.current = { path, content };
-
   useEffect(() => {
-    const un = listen<string>("ai:chat-progress", (e) => setStreaming(e.payload));
+    const un = listen<{ note: string; text: string }>("ai:chat-progress", (e) => {
+      if (e.payload.note === pendingRef.current) setStreaming(e.payload.text);
+    });
     return () => {
       un.then((off) => off());
     };
   }, []);
 
+  const pendingHere = pendingNote !== null && pendingNote === path;
+
   // Stick to the bottom as the reply grows, the way a chat log should.
   useLayoutEffect(() => {
     const el = logRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [messages, streaming, pending]);
+  }, [messages, streaming, pendingHere]);
 
   // ⌘⇧E (menu, palette) lands here: put the cursor in the box ready to type.
   useEffect(() => {
@@ -117,49 +128,44 @@ export default function EditorialChat({
 
   async function send() {
     const text = input.trim();
-    if (!text || pending || noBackend) return;
+    // The note the request is about. Edits go to it even if the author has
+    // moved to another note by the time the reply lands.
+    const { path: notePath, content: noteText } = noteRef.current;
+    if (!text || pendingNote || noBackend || !notePath) return;
 
-    const next: ChatMessage[] = [...messages, { role: "user", content: text }];
-    setMessages(next);
+    // What came of the agent's last edits, so it knows when one missed.
+    const thread = threads.get(notePath) ?? [];
+    const last = thread[thread.length - 1];
+    const context = last?.role === "assistant" && last.edit ? outcomeNote(last.edit) : undefined;
+
+    update(notePath, (prev) => [...prev, { role: "user", content: text }]);
     setInput("");
     setError(null);
     setStreaming("");
-    setPending(true);
+    setPendingNote(notePath);
     try {
-      // The note the request is about. Edits go to it even if the author has
-      // moved to another tab by the time the reply lands.
-      const { path: notePath, content: noteText } = noteRef.current;
-      const reply = await chat(forBackend(next.slice(-SEND_WINDOW)), notePath, noteText);
-      const { text, edits } = splitReply(reply);
+      const reply = await chat(notePath, noteText, text, context);
+      const { text: said, edits } = splitReply(reply);
       let edit: EditOutcome | undefined;
-      if (edits.length > 0) {
-        edit = notePath
-          ? onApplyEdits(notePath, edits)
-          : { note: "", applied: 0, failed: [], reason: "no note was open" };
-      }
-      setMessages((prev) => [...prev, { role: "assistant", content: text || (edit ? "Done." : reply), edit }]);
+      if (edits.length > 0) edit = onApplyEdits(notePath, edits);
+      update(notePath, (prev) => [...prev, { role: "assistant", content: said || (edit ? "Done." : reply), edit }]);
     } catch (e) {
       // The author's turn stays in the thread so they can retry without retyping.
-      const message = e instanceof Error ? e.message : String(e);
-      setError(message);
-      // Let the whole panel switch to the login notice, not just this reply.
-      if (message === CLI_NOT_LOGGED_IN) qc.invalidateQueries({ queryKey: ["ai-backend"] });
+      setError({ note: notePath, text: e instanceof Error ? e.message : String(e) });
     } finally {
-      setPending(false);
+      setPendingNote(null);
       setStreaming("");
     }
   }
 
   function clearThread() {
-    setMessages([]);
     setError(null);
     setStreaming("");
     setConfirmClear(false);
-    try {
-      localStorage.removeItem(`${STORE_KEY}:${vaultPath}`);
-    } catch (e) {
-      console.error(e);
-    }
+    if (!path) return;
+    threads.set(path, []);
+    setMessages([]);
+    clearChat(path).catch((e) => console.error(e));
   }
 
   async function copy(text: string, index: number) {
@@ -172,7 +178,9 @@ export default function EditorialChat({
     }
   }
 
-  const empty = messages.length === 0 && !pending;
+  const empty = messages.length === 0 && !pendingHere;
+  const shownError = error && error.note === path ? error.text : null;
+  const problem = pawProblem(shownError);
   const liveReply = splitReply(streaming);
 
   return (
@@ -180,11 +188,13 @@ export default function EditorialChat({
       <div ref={logRef} className="min-h-0 flex-1 overflow-auto px-4 pb-3">
         {empty && (
           <div className="flex h-full flex-col justify-center gap-2 text-center">
-            <p className="text-[12px] text-[var(--text-secondary)]">Talk through the note.</p>
+            <p className="text-[12px] text-[var(--text-secondary)]">
+              {path ? "Talk through the note." : "Open a note to talk about it."}
+            </p>
             <p className="text-[11px] leading-relaxed text-[var(--text-tertiary)]">
               Ask for a tighter opening, a counter-argument, a summary — whatever you'd ask an editor.
               Ask it to add, change or remove something and it edits the note directly; ⌘Z undoes it.
-              The conversation is kept until you clear it.
+              Each note has its own conversation, kept until you clear it.
             </p>
           </div>
         )}
@@ -218,7 +228,7 @@ export default function EditorialChat({
             ),
           )}
 
-          {pending && (
+          {pendingHere && (
             <div className="self-start w-full">
               {streaming ? (
                 <>
@@ -237,13 +247,13 @@ export default function EditorialChat({
             </div>
           )}
 
-          {error &&
-            (error === CLI_NOT_LOGGED_IN ? (
+          {shownError &&
+            (problem ? (
               // Once the panel re-checks, its own notice takes over above.
-              !loggedOut && <CliLoginHint />
+              !noBackend && <PawHint problem={problem} />
             ) : (
               <p className="rounded-lg border border-red-500/30 bg-red-500/10 p-2.5 text-[11px] leading-relaxed text-red-700">
-                {error}
+                {shownError}
               </p>
             ))}
         </div>
@@ -266,7 +276,7 @@ export default function EditorialChat({
 
         <div
           className={`flex flex-col rounded-xl border bg-white/60 transition-colors ${
-            noBackend ? "border-black/10 opacity-60" : "border-black/12 focus-within:border-[var(--accent)]"
+            noBackend || !path ? "border-black/10 opacity-60" : "border-black/12 focus-within:border-[var(--accent)]"
           }`}
         >
           <textarea
@@ -281,9 +291,15 @@ export default function EditorialChat({
               }
             }}
             rows={2}
-            disabled={noBackend}
+            disabled={noBackend || !path}
             placeholder={
-              loggedOut ? "Log in to the Claude CLI to chat" : noBackend ? "No AI backend configured" : "Ask about this note…"
+              noBackend
+                ? "Paw isn't available"
+                : !path
+                  ? "Open a note to chat about it"
+                  : pendingNote && !pendingHere
+                    ? `Waiting for the reply about ${fileName(pendingNote)}…`
+                    : "Ask about this note…"
             }
             className="max-h-40 w-full resize-none bg-transparent px-3 pt-2 text-[12px] leading-relaxed text-[var(--text-primary)] outline-none placeholder:text-[var(--text-tertiary)]"
           />
@@ -301,12 +317,12 @@ export default function EditorialChat({
 
             <button
               onClick={() => void send()}
-              disabled={pending || noBackend || input.trim() === ""}
-              title={pending ? "Waiting for the reply…" : "Send (Enter)"}
+              disabled={!!pendingNote || noBackend || !path || input.trim() === ""}
+              title={pendingNote ? "Waiting for the reply…" : "Send (Enter)"}
               aria-label="Send"
-              className="flex h-7 w-7 items-center justify-center rounded-full bg-[var(--accent)] text-white shadow-sm transition-opacity hover:opacity-90 disabled:bg-black/15 disabled:shadow-none"
+              className="flex h-7 w-7 items-center justify-center rounded-full bg-[var(--accent)] text-[#fff] shadow-sm transition-opacity hover:opacity-90 disabled:bg-black/15 disabled:shadow-none"
             >
-              {pending ? <Spinner /> : <SendIcon />}
+              {pendingHere ? <Spinner /> : <SendIcon />}
             </button>
           </div>
         </div>
@@ -331,20 +347,14 @@ function TrashIcon() {
   );
 }
 
-/**
- * The transcript as the backend should see it. A reply that edited the note
- * carries a note of what actually happened, so the agent knows next turn when
- * an edit missed rather than assuming it landed.
- */
-function forBackend(messages: ChatMessage[]): ChatMessage[] {
-  return messages.map(({ role, content, edit }) => {
-    if (!edit) return { role, content };
-    const what = edit.reason
-      ? `None of the edits were applied: ${edit.reason}.`
-      : `Reevik applied ${edit.applied} edit(s) to ${edit.note}` +
-        (edit.failed.length ? `; ${edit.failed.length} could not be applied because their <find> text was not in the note.` : ".");
-    return { role, content: `${content}\n\n[${what}]` };
-  });
+/** What came of a reply's edits, told to the agent with the next message so
+ *  it knows when an edit missed rather than assuming it landed. */
+function outcomeNote(edit: EditOutcome): string {
+  if (edit.reason) return `None of your edits were applied: ${edit.reason}.`;
+  return (
+    `Fuchs applied ${edit.applied} of your edit(s) to ${edit.note}` +
+    (edit.failed.length ? `; ${edit.failed.length} could not be applied because their <find> text was not in the note.` : ".")
+  );
 }
 
 /** What happened to the note, under the reply that changed it. */

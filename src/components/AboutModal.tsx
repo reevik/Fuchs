@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { appVersion, openExternal } from "../lib/api";
 
-/** One third-party package that ships inside Reevik (scripts/generate-licenses.mjs). */
+/** One third-party package that ships inside Fuchs (scripts/generate-licenses.mjs). */
 interface Pkg {
   name: string;
   version: string;
@@ -21,7 +21,7 @@ interface LicenseData {
 const APACHE_URL = "https://www.apache.org/licenses/LICENSE-2.0";
 
 /**
- * Reevik ▸ About Reevik. Deliberately small: what it is, its version, and two
+ * Fuchs ▸ About Fuchs. Deliberately small: what it is, its version, and two
  * links — the Apache licence, and the open-source libraries it is built on,
  * which open in their own scrollable window.
  */
@@ -31,10 +31,10 @@ export default function AboutModal({ onClose }: { onClose: () => void }) {
 
   return (
     <>
-      <Dialog onClose={onClose} label="About Reevik" className="max-w-sm" active={!showLibraries}>
+      <Dialog onClose={onClose} label="About Fuchs" className="max-w-sm" active={!showLibraries}>
         <div className="px-8 pb-7 pt-8 text-center">
           <img src="/app-logo.png" width={92} height={92} alt="" className="mx-auto" draggable={false} />
-          <h2 className="mt-2 text-[20px] font-semibold tracking-tight text-[var(--text-primary)]">Reevik</h2>
+          <h2 className="mt-2 text-[20px] font-semibold tracking-tight text-[var(--text-primary)]">Fuchs</h2>
           <p className="mt-0.5 text-[12px] tabular-nums text-[var(--text-tertiary)]">Version {version ?? "…"}</p>
           <p className="mt-3 text-[13px] text-[var(--text-secondary)]">An agentic markdown editor by Reevik.</p>
           <p className="mt-1 text-[11.5px] text-[var(--text-tertiary)]">© 2026 Erhan Bağdemir</p>
@@ -53,7 +53,7 @@ export default function AboutModal({ onClose }: { onClose: () => void }) {
   );
 }
 
-/** The open-source libraries Reevik ships, each with its licence text. */
+/** The open-source libraries Fuchs ships, each with its licence text. */
 function LibrariesModal({ onClose }: { onClose: () => void }) {
   // ~1.6 MB with the licence texts; loaded only when this window opens, so it
   // stays out of the bundle the app needs at startup.
@@ -94,7 +94,7 @@ function Libraries({ data }: { data: LicenseData }) {
   return (
     <>
       <p className="mt-1 text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
-        Reevik is built on {data.packages.length} open-source packages — {npm} from npm and{" "}
+        Fuchs is built on {data.packages.length} open-source packages — {npm} from npm and{" "}
         {data.packages.length - npm} Rust crates. Thank you to everyone who maintains them. Select one to read its
         licence.
       </p>
@@ -202,7 +202,7 @@ function Dialog({
   }, [onClose, active]);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-6" onClick={onClose}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[rgb(0_0_0/0.4)] p-6" onClick={onClose}>
       <div
         className={`dialog-surface rise relative flex max-h-[86vh] w-full flex-col overflow-hidden rounded-2xl shadow-2xl ${className}`}
         onClick={(e) => e.stopPropagation()}

@@ -9,6 +9,7 @@ import AiPanel from "./components/AiPanel";
 import Resizer from "./components/Resizer";
 import SettingsModal from "./components/SettingsView";
 import AboutModal from "./components/AboutModal";
+import PawNotice from "./components/PawNotice";
 import { readNote, setToolbarChecked, writeNote } from "./lib/api";
 import { notifyVaultChanged } from "./lib/contentIndex";
 import { printNote } from "./lib/exportPdf";
@@ -548,7 +549,7 @@ function App() {
       { id: "vault.tame", group: "Vault", title: "Clean up vault…", run: () => sidebarAction("reevik:tame") },
       { id: "vault.reorganize", group: "Vault", title: "Reorganize vault…", run: () => sidebarAction("reevik:reorganize") },
       { id: "vault.settings", group: "Vault", title: "Preferences…", hint: "⌘,", run: () => setShowSettings(true) },
-      { id: "app.about", group: "Vault", title: "About Reevik", run: () => setShowAbout(true) },
+      { id: "app.about", group: "Vault", title: "About Fuchs", run: () => setShowAbout(true) },
       // Reachable from the menu/⌘K; hidden from the palette's own list.
       { id: "view.palette", group: "View", title: "Command palette", hint: "⌘K", run: () => setShowPalette((v) => !v) },
     ];
@@ -654,7 +655,6 @@ function App() {
                    onReset={() => setRightWidth(RIGHT_DEFAULT)} />
           <AiPanel
             width={rightWidth}
-            vaultPath={activeVault.path}
             path={activeDoc?.path ?? null}
             content={activeDoc?.content ?? ""}
             onApply={applyContent}
@@ -664,6 +664,7 @@ function App() {
         </>
       )}
 
+      <PawNotice />
       {showSettings && <SettingsModal onClose={() => setShowSettings(false)} />}
       {showAbout && <AboutModal onClose={() => setShowAbout(false)} />}
       {showPalette && (

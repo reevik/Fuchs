@@ -1,5 +1,5 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
-import { Annotation, EditorState, Compartment, type Extension, type Range } from "@codemirror/state";
+import { Annotation, EditorState, Compartment, StateEffect, StateField, type Extension, type Range } from "@codemirror/state";
 import {
   EditorView,
   Decoration,
@@ -39,7 +39,7 @@ import type { VisualizationSpec } from "vega-embed";
 import type { Config } from "vega";
 import "katex/dist/katex.min.css";
 import { marked } from "marked";
-import { VEGA_CONFIG } from "../lib/chartTheme";
+import { liveMermaidInit, liveVegaConfig, subscribeAppearance, themeGeneration } from "../lib/themes";
 
 interface Props {
   /** Initial Markdown. Read once at mount — remount (via `key`) to replace it. */
@@ -136,7 +136,7 @@ const highlightStyle = HighlightStyle.define([
   { tag: t.strikethrough, textDecoration: "line-through", color: "var(--text-tertiary)" },
   { tag: t.link, color: "var(--accent)", textDecoration: "underline" },
   { tag: t.url, color: "var(--text-tertiary)" },
-  { tag: t.monospace, fontFamily: '"SF Mono", ui-monospace, Menlo, monospace', color: "#c7254e" },
+  { tag: t.monospace, fontFamily: '"SF Mono", ui-monospace, Menlo, monospace', color: "var(--syn-code)" },
   { tag: t.quote, color: "var(--text-secondary)" },
   // NB: `t.list` sits on the BulletList/ListItem container, so colouring it here
   // would tint every list item's whole text. The bullet itself is decorated with
@@ -144,13 +144,13 @@ const highlightStyle = HighlightStyle.define([
   { tag: t.contentSeparator, color: "var(--text-tertiary)" },
   { tag: t.processingInstruction, color: "var(--text-tertiary)" },
   // Code-token colours for fenced blocks (nested languages).
-  { tag: [t.keyword, t.controlKeyword, t.definitionKeyword, t.moduleKeyword], color: "#9333ea" },
-  { tag: [t.string, t.special(t.string)], color: "#0a7d3c" },
-  { tag: t.comment, color: "#8a8f98", fontStyle: "italic" },
-  { tag: [t.number, t.bool, t.atom], color: "#b45309" },
-  { tag: [t.typeName, t.className, t.namespace], color: "#0369a1" },
-  { tag: t.function(t.variableName), color: "#7c3aed" },
-  { tag: [t.operator, t.punctuation, t.bracket], color: "#475569" },
+  { tag: [t.keyword, t.controlKeyword, t.definitionKeyword, t.moduleKeyword], color: "var(--syn-keyword)" },
+  { tag: [t.string, t.special(t.string)], color: "var(--syn-string)" },
+  { tag: t.comment, color: "var(--syn-comment)", fontStyle: "italic" },
+  { tag: [t.number, t.bool, t.atom], color: "var(--syn-number)" },
+  { tag: [t.typeName, t.className, t.namespace], color: "var(--syn-type)" },
+  { tag: t.function(t.variableName), color: "var(--syn-function)" },
+  { tag: [t.operator, t.punctuation, t.bracket], color: "var(--syn-operator)" },
 ]);
 
 // --- Glossy, transparent theme so the window vibrancy shows through ---
@@ -175,7 +175,7 @@ const theme = EditorView.theme(
     },
     ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--accent)", borderLeftWidth: "2px" },
     "&.cm-focused .cm-selectionBackground, .cm-selectionBackground": {
-      backgroundColor: "rgba(99, 102, 241, 0.2)",
+      backgroundColor: "var(--selection)",
     },
     ".cm-line": { padding: "0 2px" },
   },
@@ -552,12 +552,27 @@ const ALIGN_ICONS: Record<"left" | "center" | "right", string> = {
 const alignIcon = (a: "left" | "center" | "right") =>
   `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">${ALIGN_ICONS[a]}</svg>`;
 
+// --- Theme changes ---
+// Charts and diagrams bake the theme's colours into their SVG, so their widgets
+// carry the theme generation and are redrawn when it changes.
+const themeChanged = StateEffect.define<number>();
+const themeGenField = StateField.define<number>({
+  create: () => themeGeneration(),
+  update: (gen, tr) => {
+    for (const e of tr.effects) if (e.is(themeChanged)) return e.value;
+    return gen;
+  },
+});
+
 class ChartWidget extends WidgetType {
-  constructor(readonly code: string) {
+  constructor(
+    readonly code: string,
+    readonly gen: number,
+  ) {
     super();
   }
   eq(other: ChartWidget) {
-    return other.code === this.code;
+    return other.code === this.code && other.gen === this.gen;
   }
 
   /** Rewrite the spec JSON for this block in the document (persists layout). */
@@ -645,7 +660,7 @@ class ChartWidget extends WidgetType {
         embed(target, spec as VisualizationSpec, {
           actions: false,
           renderer: "svg",
-          config: VEGA_CONFIG as unknown as Config,
+          config: liveVegaConfig() as unknown as Config,
         }),
       )
       .then((res) => {
@@ -692,11 +707,12 @@ class ChartWidget extends WidgetType {
 }
 
 // Block decorations must come from state, not a plugin.
-const chartDecoration = EditorView.decorations.compute(["doc", "selection"], (state) => {
+const chartDecoration = EditorView.decorations.compute(["doc", "selection", themeGenField], (state) => {
   const blocks = chartBlocks(state).filter((b) => !b.editing);
   if (blocks.length === 0) return Decoration.none;
+  const gen = state.field(themeGenField);
   return Decoration.set(
-    blocks.map((b) => Decoration.replace({ widget: new ChartWidget(b.code), block: true }).range(b.from, b.to)),
+    blocks.map((b) => Decoration.replace({ widget: new ChartWidget(b.code, gen), block: true }).range(b.from, b.to)),
     true,
   );
 });
@@ -749,19 +765,21 @@ function mermaidBlocks(state: EditorState): MermaidBlock[] {
   return out;
 }
 
-let mermaidReady = false;
 let mermaidCounter = 0;
 
 class MermaidWidget extends WidgetType {
   constructor(
     readonly code: string,
-    readonly width?: number,
-    readonly align?: "left" | "center" | "right",
+    readonly width: number | undefined,
+    readonly align: "left" | "center" | "right" | undefined,
+    readonly gen: number,
   ) {
     super();
   }
   eq(other: MermaidWidget) {
-    return other.code === this.code && other.width === this.width && other.align === this.align;
+    return (
+      other.code === this.code && other.width === this.width && other.align === this.align && other.gen === this.gen
+    );
   }
 
   /** Rewrite the ```mermaid fence info tokens to persist width/alignment. */
@@ -824,14 +842,9 @@ class MermaidWidget extends WidgetType {
     const widthSet = this.width;
     import("mermaid")
       .then(({ default: mermaid }) => {
-        if (!mermaidReady) {
-          mermaid.initialize({
-            startOnLoad: false,
-            theme: "default",
-            fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif',
-          });
-          mermaidReady = true;
-        }
+        // Initialised for every diagram: the theme may have changed, and PDF
+        // export initialises the same global with its print colours.
+        mermaid.initialize(liveMermaidInit() as Parameters<typeof mermaid.initialize>[0]);
         return mermaid.render(`vellum-mermaid-${mermaidCounter++}`, this.code);
       })
       .then(({ svg }) => {
@@ -883,12 +896,13 @@ class MermaidWidget extends WidgetType {
   }
 }
 
-const mermaidDecoration = EditorView.decorations.compute(["doc", "selection"], (state) => {
+const mermaidDecoration = EditorView.decorations.compute(["doc", "selection", themeGenField], (state) => {
   const blocks = mermaidBlocks(state).filter((b) => !b.editing);
   if (blocks.length === 0) return Decoration.none;
+  const gen = state.field(themeGenField);
   return Decoration.set(
     blocks.map((b) =>
-      Decoration.replace({ widget: new MermaidWidget(b.code, b.width, b.align), block: true }).range(b.from, b.to),
+      Decoration.replace({ widget: new MermaidWidget(b.code, b.width, b.align, gen), block: true }).range(b.from, b.to),
     ),
     true,
   );
@@ -2093,6 +2107,7 @@ const CodeMirrorEditor = forwardRef<EditorHandle, Props>(function CodeMirrorEdit
         formatKeymap,
         keymap.of([...defaultKeymap, ...historyKeymap]),
         drawSelection(),
+        themeGenField,
         agentField,
         collabDecorations,
         EditorView.lineWrapping,
@@ -2125,7 +2140,15 @@ const CodeMirrorEditor = forwardRef<EditorHandle, Props>(function CodeMirrorEdit
     const onTranslate = (e: Event) => setTranslatePick((e as CustomEvent).detail);
     view.dom.addEventListener(TRANSLATE_REQUEST, onTranslate);
 
+    // Redraw charts and diagrams in the new theme's colours.
+    const unsubscribeTheme = subscribeAppearance(() => {
+      if (view.state.field(themeGenField) !== themeGeneration()) {
+        view.dispatch({ effects: themeChanged.of(themeGeneration()) });
+      }
+    });
+
     return () => {
+      unsubscribeTheme();
       view.dom.removeEventListener(TRANSLATE_REQUEST, onTranslate);
       window.removeEventListener("reevik:open-note", claimAnchor);
       view.destroy();

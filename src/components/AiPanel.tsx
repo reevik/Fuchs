@@ -1,26 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import CliLoginHint from "./CliLoginHint";
+import PawHint, { problemOf } from "./PawHint";
 import EditorialChat from "./EditorialChat";
 import { InlineMarkdown } from "./Markdown";
 import Segmented from "./Segmented";
-import {
-  aiBackend,
-  CLI_NOT_LOGGED_IN,
-  COPILOT_CLI_MISSING,
-  findReferences,
-  openExternal,
-  suggestImprovements,
-} from "../lib/api";
+import { findReferences, openExternal, pawProblem, pawStatus, suggestImprovements } from "../lib/api";
 import { parsePartialJson } from "../lib/partialJson";
 import type { Quality, Reference, ReferenceResult, Review, Suggestion } from "../lib/types";
 import type { AgentEdit, EditOutcome } from "../lib/agentEdits";
 
 interface Props {
   width: number;
-  /** Scopes the Editorial conversation: one thread per vault. */
-  vaultPath: string;
   path: string | null;
   content: string;
   onApply: (next: string) => void;
@@ -44,7 +35,7 @@ const TABS: { id: Mode; label: string; hint: string }[] = [
   { id: "references", label: "References", hint: "\u2318\u21e7F" },
 ];
 
-export default function AiPanel({ width, vaultPath, path, content, onApply, onApplyEdits, onInsertText }: Props) {
+export default function AiPanel({ width, path, content, onApply, onApplyEdits, onInsertText }: Props) {
   const [applied, setApplied] = useState<Set<number>>(new Set());
   const [mode, setMode] = useState<Mode>("analyze");
   /** Partial review decoded from the CLI's streaming output, shown while it runs. */
@@ -53,7 +44,7 @@ export default function AiPanel({ width, vaultPath, path, content, onApply, onAp
   /** What the agent is doing right now, e.g. `Searching: transformer scaling laws`. */
   const [activity, setActivity] = useState("");
 
-  const { data: backend } = useQuery({ queryKey: ["ai-backend"], queryFn: aiBackend });
+  const { data: paw } = useQuery({ queryKey: ["paw-status"], queryFn: () => pawStatus() });
 
   const review = useMutation<Review, Error, string>({
     mutationFn: (text: string) => suggestImprovements(text),
@@ -66,22 +57,19 @@ export default function AiPanel({ width, vaultPath, path, content, onApply, onAp
   const contentRef = useRef(content);
   contentRef.current = content;
 
-  // Logged out counts as no backend: nothing will run until the author signs in.
-  const loggedOut = backend === "cli-logged-out";
-  const copilotMissing = backend === "copilot-missing";
-  const noBackend = backend === "none" || loggedOut || copilotMissing;
-  // Copilot has no web search to ground citations in, so References stays
-  // with Claude rather than listing sources from memory.
-  const refsUnsupported = backend === "copilot";
+  // Nothing runs until Paw does (and has a model).
+  const problem = problemOf(paw?.status);
+  const noBackend = !!problem;
+  // Paw has no web search to ground citations in, so References stays off
+  // rather than listing sources from memory.
+  const refsUnsupported = true;
 
-  // A run that fails on login means the badge and notice are stale: re-ask the
-  // backend so the whole panel reflects it, not just this one error.
+  // A run that fails because of Paw means the badge and notice are stale:
+  // re-ask so the whole panel reflects it, not just this one error.
   const qc = useQueryClient();
   useEffect(() => {
-    if (errorText(review.error) === CLI_NOT_LOGGED_IN || errorText(refs.error) === CLI_NOT_LOGGED_IN) {
-      qc.invalidateQueries({ queryKey: ["ai-backend"] });
-    }
-  }, [review.error, refs.error, qc]);
+    if (pawProblem(review.error)) qc.invalidateQueries({ queryKey: ["paw-status"] });
+  }, [review.error, qc]);
   const hasText = !!path && content.trim().length > 0 && !noBackend;
   const canReview = hasText && !review.isPending;
   const canSearch = hasText && !refs.isPending && !refsUnsupported;
@@ -194,7 +182,7 @@ export default function AiPanel({ width, vaultPath, path, content, onApply, onAp
         <h2 className="flex-1 text-[13px] font-semibold text-[var(--text-primary)]" data-tauri-drag-region>
           {TABS.find((t) => t.id === mode)?.label}
         </h2>
-        <BackendBadge backend={backend} />
+        <BackendBadge status={paw?.status} model={paw?.using ?? null} />
       </header>
 
       {/* One dock, three panels. Each is also a keyboard shortcut away. */}
@@ -209,42 +197,18 @@ export default function AiPanel({ width, vaultPath, path, content, onApply, onAp
       <div className="panel-text flex min-h-0 flex-1 flex-col">
       {mode === "chat" ? (
         <>
-          {loggedOut ? (
-            <CliLoginHint className="mx-4 mb-3" />
-          ) : copilotMissing ? (
-            <CopilotInstallHint className="mx-4 mb-3" />
-          ) : (
-            noBackend && (
-              <p className="mx-4 mb-3 rounded-lg border border-yellow-500/30 bg-yellow-500/10 p-2.5 text-[11px] leading-relaxed text-yellow-800">
-                No AI backend available. Install the <code className="rounded bg-black/10 px-1">claude</code> CLI, or
-                add an Anthropic API key in Settings.
-              </p>
-            )
-          )}
+          {problem && <PawHint problem={problem} className="mx-4 mb-3" />}
           <EditorialChat
-            vaultPath={vaultPath}
             path={path}
             content={content}
             noBackend={noBackend}
-            loggedOut={loggedOut}
             onApplyEdits={onApplyEdits}
             onInsertText={onInsertText}
           />
         </>
       ) : (
       <div className="min-h-0 flex-1 overflow-auto px-4 pb-4">
-        {loggedOut ? (
-          <CliLoginHint className="mb-3" />
-        ) : copilotMissing ? (
-          <CopilotInstallHint className="mb-3" />
-        ) : (
-          noBackend && (
-            <p className="mb-3 rounded-lg border border-yellow-500/30 bg-yellow-500/10 p-2.5 text-[11px] leading-relaxed text-yellow-800">
-              No AI backend available. Install the <code className="rounded bg-black/10 px-1">claude</code> CLI, or add
-              an Anthropic API key in Settings.
-            </p>
-          )
-        )}
+        {problem && <PawHint problem={problem} className="mb-3" />}
         {!path && !noBackend && (
           <p className="text-[12px] text-[var(--text-tertiary)]">Open a note to get started.</p>
         )}
@@ -268,7 +232,7 @@ export default function AiPanel({ width, vaultPath, path, content, onApply, onAp
 
         {mode === "analyze" ? (
           <>
-            {review.isError && !loggedOut && <ErrorNote error={review.error} />}
+            {review.isError && !(problem && pawProblem(review.error)) && <ErrorNote error={review.error} />}
 
             {shown && (
               <div className="rise flex flex-col gap-3">
@@ -362,7 +326,6 @@ export default function AiPanel({ width, vaultPath, path, content, onApply, onAp
             canSearch={canSearch}
             hasNote={!!path}
             busy={busy}
-            loggedOut={loggedOut}
             unsupported={refsUnsupported}
             onInsertText={onInsertText}
           />
@@ -381,7 +344,6 @@ function ReferencesView({
   canSearch,
   hasNote,
   busy,
-  loggedOut,
   unsupported,
   onInsertText,
 }: {
@@ -391,9 +353,7 @@ function ReferencesView({
   canSearch: boolean;
   hasNote: boolean;
   busy: boolean;
-  /** The panel already shows the login hint; don't repeat it as an error. */
-  loggedOut: boolean;
-  /** The selected provider can't search the web (Copilot). */
+  /** Reference search can't run: Paw has no web search. */
   unsupported: boolean;
   onInsertText: (markdown: string) => void;
 }) {
@@ -413,7 +373,7 @@ function ReferencesView({
 
   return (
     <>
-      {refs.isError && !loggedOut && <ErrorNote error={refs.error} />}
+      {refs.isError && <ErrorNote error={refs.error} />}
 
       {data && (list.length > 0 || !busy) && (
         <div className="rise flex flex-col gap-3">
@@ -492,8 +452,8 @@ function ReferencesView({
 
       {unsupported && !data && !busy && (
         <p className="mb-3 rounded-lg border border-black/10 bg-black/[0.04] p-2.5 text-[11px] leading-relaxed text-[var(--text-secondary)]">
-          Reference search needs live web search so every citation comes from a real result. GitHub Copilot can't
-          do that here yet — switch the provider to Claude in Settings to use it.
+          Reference search needs live web search so every citation comes from a real result. Paw can't search the
+          web yet, so it's off for now.
         </p>
       )}
 
@@ -626,36 +586,39 @@ function errorText(error: unknown): string {
 
 function ErrorNote({ error }: { error: unknown }) {
   const text = errorText(error).trim();
-  if (text === CLI_NOT_LOGGED_IN) return <CliLoginHint className="mb-3" />;
-  if (text === COPILOT_CLI_MISSING) return <CopilotInstallHint className="mb-3" />;
+  const problem = pawProblem(text);
+  if (problem) return <PawHint problem={problem} className="mb-3" />;
   return (
     <p className="mb-3 rounded-lg border border-red-500/30 bg-red-500/10 p-2.5 text-[11px] leading-relaxed text-red-700">
-      {text || "The request failed without an explanation. Try again, or check the Claude CLI in a terminal."}
+      {text || "The request failed without an explanation. Try again, or look at the model in Paw."}
     </p>
   );
 }
 
-function BackendBadge({ backend }: { backend?: string }) {
-  if (!backend) return null;
-  const label =
-    backend === "cli"
-      ? "Claude CLI"
-      : backend === "api"
-        ? "API key"
-        : backend === "copilot"
-          ? "Copilot"
-          : backend === "cli-logged-out"
-            ? "Not logged in"
-            : backend === "copilot-missing"
-              ? "Copilot missing"
-              : "offline";
-  const tone =
-    backend === "none"
+/** The model answering, or what's stopping the AI. */
+function BackendBadge({ status, model }: { status?: string; model: string | null }) {
+  if (!status) return null;
+  const ready = status === "ready" && model;
+  const label = ready
+    ? model.slice(model.indexOf("/") + 1)
+    : status === "outdated"
+      ? "Update Paw"
+      : status === "no-model"
+        ? "No model"
+        : "Paw offline";
+  const tone = ready
+    ? "bg-green-400/15 text-green-700"
+    : status === "missing"
       ? "bg-black/10 text-[var(--text-tertiary)]"
-      : backend === "cli-logged-out" || backend === "copilot-missing"
-        ? "bg-yellow-400/20 text-yellow-800"
-        : "bg-green-400/15 text-green-700";
-  return <span className={`rounded-md px-2 py-0.5 text-[10px] font-medium ${tone}`}>{label}</span>;
+      : "bg-yellow-400/20 text-yellow-800";
+  return (
+    <span
+      title={ready ? `${model}, through Paw` : undefined}
+      className={`max-w-[9rem] truncate rounded-md px-2 py-0.5 text-[10px] font-medium ${tone}`}
+    >
+      {label}
+    </span>
+  );
 }
 
 function SparkIcon() {
@@ -664,24 +627,6 @@ function SparkIcon() {
       <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z" />
       <path d="M19 15l.9 2.4L22 18l-2.1.6L19 21l-.9-2.4L16 18l2.1-.6z" />
     </svg>
-  );
-}
-
-/** Copilot is the selected provider but its CLI isn't on this machine. */
-function CopilotInstallHint({ className = "" }: { className?: string }) {
-  return (
-    <div
-      className={`rounded-lg border border-yellow-500/30 bg-yellow-500/10 p-2.5 text-[11px] leading-relaxed text-yellow-900 ${className}`}
-    >
-      <p>
-        <span className="font-semibold">The GitHub Copilot CLI isn't installed.</span> Install it and sign in from a
-        terminal, or switch the provider back to Claude in Settings:
-      </p>
-      <code className="mt-1.5 block rounded bg-black/10 px-1.5 py-0.5 font-mono text-[11px]">
-        npm install -g @github/copilot
-      </code>
-      <code className="mt-1 block rounded bg-black/10 px-1.5 py-0.5 font-mono text-[11px]">copilot login</code>
-    </div>
   );
 }
 

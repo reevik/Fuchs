@@ -1,7 +1,7 @@
 [package]
 name = "markdown-editor"
 version = "1.8.0"
-description = "Reevik — a glossy markdown editor with vaults and an AI agent"
+description = "Fuchs — a glossy markdown editor with vaults and an AI agent, by Reevik"
 authors = ["Erhan Bağdemir"]
 license = "Apache-2.0"
 edition = "2021"
@@ -15,6 +15,12 @@ edition = "2021"
 name = "markdown_editor_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+# The executable is named after the app: in `tauri dev` (no .app bundle)
+# macOS names the Dock icon after it.
+[[bin]]
+name = "Fuchs"
+path = "src/main.rs"
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -27,10 +33,13 @@ serde_json = "1"
 anyhow = "1.0.103"
 base64 = "0.22"
 chrono = "0.4.45"
-keyring = { version = "4.1.4", features = ["apple-native-keyring-store"] }
 tokio = { version = "1.52.3", features = ["full"] }
-reqwest = { version = "0.13.4", features = ["json", "rustls"], default-features = false }
 window-vibrancy = "0.7.1"
 # Already in the tree via tauri-utils; used directly to rewrite links when
 # the vault is reorganized.
 regex = "1"
+
+# Fade the window's blur (window-vibrancy's NSVisualEffectView) for the
+# Appearance ▸ Opacity setting. Same version and features window-vibrancy uses.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-foundation", "NSResponder", "NSView"] }

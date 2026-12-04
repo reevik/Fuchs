@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Writes src/generated/licenses.json: every third-party package that ships
- * inside Reevik, with its licence and the licence text from its own files,
+ * inside Fuchs, with its licence and the licence text from its own files,
  * for the About page.
  *
  * - npm: production packages from package-lock.json (build-only `dev`

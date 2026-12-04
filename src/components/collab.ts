@@ -8,7 +8,7 @@ import {
   type ViewUpdate,
   keymap,
 } from "@codemirror/view";
-import { CLI_NOT_LOGGED_IN, COPILOT_CLI_MISSING, rephrase, restoreDiacritics, translate } from "../lib/api";
+import { pawProblem, rephrase, restoreDiacritics, translate } from "../lib/api";
 import { onlyAccentsChanged } from "../lib/diacritics";
 
 // --- Agent working region -------------------------------------------------
@@ -187,8 +187,10 @@ function flash(view: EditorView, at: number, label: string, tone: "note" | "erro
 
 function failureLabel(e: unknown): string {
   const text = typeof e === "string" ? e : e instanceof Error ? e.message : "";
-  if (text === CLI_NOT_LOGGED_IN) return "Log in to the Claude CLI";
-  if (text === COPILOT_CLI_MISSING) return "Copilot CLI not installed";
+  const problem = pawProblem(text);
+  if (problem === "missing") return "Paw isn't running";
+  if (problem === "outdated") return "Paw needs an update";
+  if (problem === "no-model") return "No model in Paw";
   if (text.startsWith("The selection is too long")) return "Selection too long";
   return "AI request failed";
 }

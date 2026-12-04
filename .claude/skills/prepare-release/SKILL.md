@@ -1,11 +1,11 @@
 ---
 name: prepare-release
-description: Cut a new Reevik release — ask for the version number, bump it everywhere (manifests, lockfiles, README badge, the About panel), write the changelog entry, and build the signed .dmg. Use this whenever the user talks about releasing, shipping, cutting a version, bumping the version, "prepare a release", "make a new build", "ship 1.0.2", or asks for a .dmg — even if they only mention one part of it, since the parts are easy to leave half-done.
+description: Cut a new Fuchs release — ask for the version number, bump it everywhere (manifests, lockfiles, README badge, the About panel), write the changelog entry, and build the signed .dmg. Use this whenever the user talks about releasing, shipping, cutting a version, bumping the version, "prepare a release", "make a new build", "ship 1.0.2", or asks for a .dmg — even if they only mention one part of it, since the parts are easy to leave half-done.
 ---
 
 # Prepare a release
 
-This repo is a Tauri 2 + React app (product name **Reevik**, crate
+This repo is a Tauri 2 + React app (product name **Fuchs** — called Reevik until 1.8.0 — crate
 `markdown-editor`). A release means: one version number, agreed with the user,
 appearing consistently in six files and in the app's About panel, a changelog
 entry that reflects what actually changed, and a `.dmg` built from that state.
@@ -67,7 +67,7 @@ The last command is the real check on the Rust side — it fails loudly if
 
 ## 3. The UI version
 
-The About page (**Reevik ▸ About Reevik**) asks the backend for its version,
+The About page (**Fuchs ▸ About Fuchs**) asks the backend for its version,
 and that string is derived, not hardcoded — `src-tauri/src/lib.rs`:
 
 ```rust

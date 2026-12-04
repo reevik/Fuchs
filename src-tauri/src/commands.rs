@@ -1,5 +1,6 @@
 use crate::fs_vault::{self, IndexEntry, TreeNode};
 use crate::llm::{self, Review};
+use crate::paw::{self, Paw};
 use crate::{AppState, VaultRef};
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use std::path::{Path, PathBuf};
@@ -175,12 +176,15 @@ pub fn create_folder(dir: String, name: String, state: State<'_, AppState>) -> R
 }
 
 #[tauri::command(async)]
-pub fn rename_path(from: String, name: String, state: State<'_, AppState>) -> Result<String, String> {
+pub fn rename_path(from: String, name: String, paw: State<'_, Paw>, state: State<'_, AppState>) -> Result<String, String> {
     let f = PathBuf::from(&from);
     ensure_within_vaults(&f, &state)?;
-    fs_vault::rename_path(&f, &name)
+    let to = fs_vault::rename_path(&f, &name)
         .map(|p| p.to_string_lossy().to_string())
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    // A note's chat goes with it.
+    paw.chats.moved(&from, &to);
+    Ok(to)
 }
 
 /// Copy external files into the vault. Only the destination is path-guarded —
@@ -202,21 +206,28 @@ pub fn import_files(
 }
 
 #[tauri::command(async)]
-pub fn move_path(from: String, dir: String, state: State<'_, AppState>) -> Result<String, String> {
+pub fn move_path(from: String, dir: String, paw: State<'_, Paw>, state: State<'_, AppState>) -> Result<String, String> {
     let f = PathBuf::from(&from);
     let d = PathBuf::from(&dir);
     ensure_within_vaults(&f, &state)?;
     ensure_within_vaults(&d, &state)?;
-    fs_vault::move_into(&f, &d)
+    let to = fs_vault::move_into(&f, &d)
         .map(|p| p.to_string_lossy().to_string())
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    paw.chats.moved(&from, &to);
+    Ok(to)
 }
 
 #[tauri::command(async)]
-pub fn delete_path(path: String, state: State<'_, AppState>) -> Result<(), String> {
+pub async fn delete_path(path: String, paw: State<'_, Paw>, state: State<'_, AppState>) -> Result<(), String> {
     let p = PathBuf::from(&path);
     ensure_within_vaults(&p, &state)?;
-    fs_vault::delete_path(&p).map_err(|e| e.to_string())
+    fs_vault::delete_path(&p).map_err(|e| e.to_string())?;
+    // Its chats go too (Paw forgets them).
+    for note in paw.chats.notes_under(&path) {
+        paw.forget_chat(&note).await;
+    }
+    Ok(())
 }
 
 /// Open the native print panel for the main window. The frontend first swaps the
@@ -369,233 +380,149 @@ pub fn save_attachment(
 }
 
 // ---------------------------------------------------------------------------
-// AI agent
+// AI agent: everything runs in Paw (see paw.rs)
 // ---------------------------------------------------------------------------
 
+/// Paw's state for the panels and Settings: whether it runs (and is new
+/// enough), its providers and models, the model Fuchs uses, and where to get
+/// Paw. `rescan` asks Paw to check its providers again.
 #[tauri::command]
-pub fn is_llm_configured() -> bool {
-    llm::is_available()
+pub async fn paw_status(rescan: Option<bool>, paw: State<'_, Paw>, state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let chosen = state.ai.lock().map(|a| a.model.clone()).unwrap_or_default();
+    let (status, models) = match paw.models(rescan.unwrap_or(false)).await {
+        Ok(m) => ("ready", m),
+        Err(e) if e == paw::NOT_RUNNING || e == paw::OUTDATED => (if e == paw::OUTDATED { "outdated" } else { "missing" }, serde_json::Value::Null),
+        Err(e) => return Err(e),
+    };
+    let using = match status {
+        "ready" => paw.pick(&chosen).await.ok().map(|(p, m)| format!("{p}/{m}")),
+        _ => None,
+    };
+    let status = if status == "ready" && using.is_none() { "no-model" } else { status };
+    Ok(serde_json::json!({
+        "status": status,
+        "providers": models.get("providers").cloned().unwrap_or_else(|| serde_json::json!([])),
+        "default": models.get("default").cloned().unwrap_or(serde_json::Value::Null),
+        "chosen": chosen,
+        "using": using,
+        "url": paw::PAW_URL,
+        "installed": paw_installed(),
+    }))
 }
 
-/// Reports which AI backend is active: "cli", "api", "none", or
-/// "cli-logged-out" when the CLI is installed but has no usable login (and
-/// there is no API key to fall back to).
+/// Paw.app is in an Applications folder.
+fn paw_installed() -> bool {
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    [PathBuf::from("/Applications/Paw.app"), home.join("Applications/Paw.app")].iter().any(|p| p.is_dir())
+}
+
+/// Start Paw (its window starts its background process).
 #[tauri::command]
-pub async fn ai_backend() -> String {
-    if llm::provider() == llm::Provider::Copilot {
-        return if llm::find_copilot_cli().is_some() { "copilot" } else { "copilot-missing" }.to_string();
-    }
-    let has_key = llm::get_api_key().is_some();
-    if let Some(cli) = llm::find_claude_cli() {
-        return match llm::cli_logged_in(&cli).await {
-            Some(false) if has_key => "api",
-            Some(false) => "cli-logged-out",
-            // Logged in, or the CLI couldn't say: let the real call decide.
-            _ => "cli",
-        }
-        .to_string();
-    }
-    if has_key { "api" } else { "none" }.to_string()
+pub fn open_paw() -> Result<(), String> {
+    std::process::Command::new("/usr/bin/open")
+        .args(["-b", "net.reevik.paw"])
+        .status()
+        .map_err(|e| e.to_string())
+        .and_then(|s| if s.success() { Ok(()) } else { Err("Paw isn't installed.".to_string()) })
 }
 
-/// The Copilot CLI, or the error the panel turns into an install hint.
-fn copilot_cli() -> Result<std::path::PathBuf, String> {
-    llm::find_copilot_cli().ok_or_else(|| llm::COPILOT_CLI_MISSING.to_string())
+fn chosen_model(state: &State<'_, AppState>) -> String {
+    state.ai.lock().map(|a| a.model.clone()).unwrap_or_default()
 }
 
-const NO_BACKEND: &str = "No AI backend available. Install the Claude CLI or add an API key in Settings.";
-
-/// The message for a failed CLI run. An expired or missing login is the usual
-/// cause, and the CLI doesn't say so in a form worth parsing, so ask it
-/// directly. `{:#}` keeps the whole context chain rather than its last link.
-async fn cli_failure(cli: &std::path::Path, what: &str, err: anyhow::Error) -> String {
-    eprintln!("claude CLI {what} failed: {err:#}");
-    if llm::cli_logged_in(cli).await == Some(false) {
-        return llm::CLI_NOT_LOGGED_IN.to_string();
-    }
-    format!("{err:#}")
-}
-
-#[tauri::command]
-pub fn set_llm_api_key(key: String) -> Result<(), String> {
-    llm::set_api_key(&key).map_err(|e| e.to_string())
-}
-
-/// Rephrases a selected span of text, preferring the local `claude` CLI and
-/// falling back to the Anthropic HTTP API when a key is stored.
-#[tauri::command]
-pub async fn rephrase(text: String) -> Result<String, String> {
-    if llm::provider() == llm::Provider::Copilot {
-        let cli = copilot_cli()?;
-        return llm::rephrase_via_copilot(&cli, &text).await.map_err(|e| format!("{e:#}"));
-    }
-    let mut cli_err = None;
-    if let Some(cli) = llm::find_claude_cli() {
-        match llm::rephrase_via_cli(&cli, &text).await {
-            Ok(out) => return Ok(out),
-            Err(err) => cli_err = Some(cli_failure(&cli, "rephrase", err).await),
-        }
-    }
-    if let Some(api_key) = llm::get_api_key() {
-        return llm::rephrase_via_api(&api_key, &text).await.map_err(|e| e.to_string());
-    }
-    Err(cli_err.unwrap_or_else(|| NO_BACKEND.to_string()))
-}
-
-/// The AI provider and the model chosen for each (empty means the backend's
-/// own default).
+/// The AI settings: the Paw model Fuchs uses ("" = Paw's default).
 #[tauri::command]
 pub fn get_ai_settings(state: State<'_, AppState>) -> llm::AiSettings {
     state.ai.lock().map(|a| a.clone()).unwrap_or_default()
 }
 
 #[tauri::command]
-pub fn set_provider(provider: llm::Provider, state: State<'_, AppState>) -> Result<llm::AiSettings, String> {
-    update_ai_settings(&state, |a| a.provider = provider)
-}
-
-/// Sets the model for one provider. Each provider keeps its own, so switching
-/// back and forth doesn't lose the choice or send one provider another's id.
-#[tauri::command]
-pub fn set_model(provider: llm::Provider, model: String, state: State<'_, AppState>) -> Result<llm::AiSettings, String> {
+pub async fn set_model(model: String, paw: State<'_, Paw>, state: State<'_, AppState>) -> Result<llm::AiSettings, String> {
     let model = model.trim().to_string();
-    update_ai_settings(&state, |a| match provider {
-        llm::Provider::Claude => a.claude_model = model,
-        llm::Provider::Copilot => a.copilot_model = model,
-    })
-}
-
-/// Applies a change to the AI settings in memory, in the LLM layer, and on disk.
-fn update_ai_settings(
-    state: &State<'_, AppState>,
-    change: impl FnOnce(&mut llm::AiSettings),
-) -> Result<llm::AiSettings, String> {
     let updated = {
         let mut ai = state.ai.lock().map_err(|e| e.to_string())?;
-        change(&mut ai);
+        ai.model = model;
         ai.clone()
     };
-    llm::apply_settings(&updated);
     if let Some(dir) = state.settings_path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    std::fs::write(
-        &state.settings_path,
-        serde_json::to_string_pretty(&updated).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
+    std::fs::write(&state.settings_path, serde_json::to_string_pretty(&updated).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    // Running chats go on with the new model from their next message.
+    paw.close_all().await;
     Ok(updated)
 }
 
-/// Research the note's topic and return real, web-searched sources.
+/// Rephrases a selected span of text.
 #[tauri::command]
-pub async fn find_references(text: String, app: tauri::AppHandle) -> Result<llm::ReferenceResult, String> {
-    if llm::provider() == llm::Provider::Copilot {
-        // Citations must come from real search results. Until it's confirmed
-        // the Copilot CLI can search the web, refuse rather than let it list
-        // sources from memory.
-        return Err("Reference search needs live web search, which isn't available through GitHub Copilot yet. \
-                    Switch the provider to Claude in Settings to search for references."
-            .to_string());
-    }
-    let mut cli_err = None;
-    if let Some(cli) = llm::find_claude_cli() {
-        let emit = |acc: &str, activity: &str| {
-            let _ = app.emit(
-                "ai:references-progress",
-                serde_json::json!({ "text": acc, "activity": activity }),
-            );
-        };
-        match llm::find_references_via_cli_streamed(&cli, &text, emit).await {
-            Ok(refs) => return Ok(refs),
-            Err(err) => cli_err = Some(cli_failure(&cli, "reference search", err).await),
-        }
-    }
-    if let Some(api_key) = llm::get_api_key() {
-        return llm::find_references_via_api(&api_key, &text)
-            .await
-            .map_err(|e| e.to_string());
-    }
-    Err(cli_err.unwrap_or_else(|| NO_BACKEND.to_string()))
+pub async fn rephrase(text: String, paw: State<'_, Paw>, state: State<'_, AppState>) -> Result<String, String> {
+    let reply = paw.complete(&chosen_model(&state), llm::REPHRASE_PROMPT, &llm::rephrase_prompt(&text), Some(4096), |_| {}).await?;
+    Ok(reply.trim().to_string())
 }
 
-/// Reviews the given note text, preferring the local `claude` CLI (no API key
-/// needed) and falling back to the Anthropic HTTP API when a key is stored.
+/// Reference search needs live web search, which Paw doesn't offer yet.
 #[tauri::command]
-pub async fn suggest_improvements(text: String, app: tauri::AppHandle) -> Result<Review, String> {
-    if llm::provider() == llm::Provider::Copilot {
-        let cli = copilot_cli()?;
-        let emit = |acc: &str| {
-            let _ = app.emit("ai:review-progress", acc.to_string());
-        };
-        return llm::suggest_via_copilot(&cli, &text, emit).await.map_err(|e| format!("{e:#}"));
-    }
-    let mut cli_err = None;
-    if let Some(cli) = llm::find_claude_cli() {
-        // Stream partial output so the panel can show the score and suggestions
-        // while the full rewrite is still being generated.
-        let emit = |acc: &str| {
-            let _ = app.emit("ai:review-progress", acc.to_string());
-        };
-        match llm::suggest_via_cli_streamed(&cli, &text, emit).await {
-            Ok(review) => return Ok(review),
-            Err(err) => cli_err = Some(cli_failure(&cli, "review", err).await),
-        }
-    }
-    if let Some(api_key) = llm::get_api_key() {
-        return llm::suggest_via_api(&api_key, &text)
-            .await
-            .map_err(|e| e.to_string());
-    }
-    Err(cli_err.unwrap_or_else(|| NO_BACKEND.to_string()))
+pub async fn find_references(_text: String) -> Result<serde_json::Value, String> {
+    Err("Reference search needs live web search, which isn't available through Paw yet.".to_string())
 }
 
-/// One turn of the editorial chat. `messages` is the whole transcript the panel
-/// is holding (the backend keeps no session of its own), and the open note is
-/// passed alongside it so each turn sees the document as it stands now.
+/// Reviews the given note text; the reply streams to the panel as it's written.
+#[tauri::command]
+pub async fn suggest_improvements(text: String, app: tauri::AppHandle, paw: State<'_, Paw>, state: State<'_, AppState>) -> Result<Review, String> {
+    let emit = |acc: &str| {
+        let _ = app.emit("ai:review-progress", acc.to_string());
+    };
+    let reply = paw.complete(&chosen_model(&state), llm::SYSTEM_PROMPT, &llm::review_prompt(&text), Some(8192), emit).await?;
+    llm::parse_review(&reply).map_err(|e| format!("{e:#}"))
+}
+
+/// One turn of a note's Editorial chat. The note has its own session in Paw,
+/// which keeps the conversation; the note's current text goes along when it
+/// changed since the session last saw it. `context` tells the agent what came
+/// of its last reply (the edits Fuchs applied).
 #[tauri::command]
 pub async fn chat(
-    messages: Vec<llm::ChatMessage>,
-    note_path: Option<String>,
-    note_text: Option<String>,
+    note_path: String,
+    note_text: String,
+    message: String,
+    context: Option<String>,
     app: tauri::AppHandle,
+    paw: State<'_, Paw>,
+    state: State<'_, AppState>,
 ) -> Result<String, String> {
-    if messages.is_empty() {
+    let message = message.trim();
+    if message.is_empty() {
         return Err("Nothing to send.".to_string());
     }
-    if llm::provider() == llm::Provider::Copilot {
-        let cli = copilot_cli()?;
-        let emit = |acc: &str| {
-            let _ = app.emit("ai:chat-progress", acc.to_string());
-        };
-        return llm::chat_via_copilot(&cli, &messages, note_path.as_deref(), note_text.as_deref(), emit)
-            .await
-            .map_err(|e| format!("{e:#}"));
-    }
-    let mut cli_err = None;
-    if let Some(cli) = llm::find_claude_cli() {
-        let emit = |acc: &str| {
-            let _ = app.emit("ai:chat-progress", acc.to_string());
-        };
-        match llm::chat_via_cli_streamed(
-            &cli,
-            &messages,
-            note_path.as_deref(),
-            note_text.as_deref(),
-            emit,
-        )
-        .await
-        {
-            Ok(reply) => return Ok(reply),
-            Err(err) => cli_err = Some(cli_failure(&cli, "chat", err).await),
-        }
-    }
-    if let Some(api_key) = llm::get_api_key() {
-        return llm::chat_via_api(&api_key, &messages, note_path.as_deref(), note_text.as_deref())
-            .await
-            .map_err(|e| e.to_string());
-    }
-    Err(cli_err.unwrap_or_else(|| NO_BACKEND.to_string()))
+    ensure_within_vaults(Path::new(&note_path), &state)?;
+    let message = match context.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+        Some(c) => format!("[{c}]\n\n{message}"),
+        None => message.to_string(),
+    };
+    let emit = |acc: &str| {
+        let _ = app.emit("ai:chat-progress", serde_json::json!({ "note": note_path, "text": acc }));
+    };
+    paw.chat(&chosen_model(&state), &note_path, &note_text, &message, emit).await
+}
+
+/// A note's chat as the panel shows it.
+#[tauri::command]
+pub fn chat_thread(note_path: String, paw: State<'_, Paw>) -> Vec<serde_json::Value> {
+    paw.chats.thread(&note_path)
+}
+
+#[tauri::command]
+pub fn save_chat_thread(note_path: String, messages: Vec<serde_json::Value>, paw: State<'_, Paw>, state: State<'_, AppState>) -> Result<(), String> {
+    ensure_within_vaults(Path::new(&note_path), &state)?;
+    paw.chats.save_thread(&note_path, messages)
+}
+
+/// Clear a note's chat: Paw forgets the conversation too.
+#[tauri::command]
+pub async fn clear_chat(note_path: String, paw: State<'_, Paw>) -> Result<(), String> {
+    paw.forget_chat(&note_path).await;
+    Ok(())
 }
 
 /// The version as shown to people, e.g. "1.1.0.beta".
@@ -667,7 +594,7 @@ fn word_count(text: &str) -> usize {
 /// time; notes with no content to speak of are rated here without asking the
 /// AI at all.
 #[tauri::command]
-pub async fn rate_notes(paths: Vec<String>, state: State<'_, AppState>) -> Result<Vec<RatedNote>, String> {
+pub async fn rate_notes(paths: Vec<String>, paw: State<'_, Paw>, state: State<'_, AppState>) -> Result<Vec<RatedNote>, String> {
     let mut out = Vec::new();
     let mut to_ask: Vec<(usize, String, usize, String)> = Vec::new();
     let mut pending: Vec<(String, String)> = Vec::new(); // (path, sig), indexed by id - 1
@@ -699,7 +626,7 @@ pub async fn rate_notes(paths: Vec<String>, state: State<'_, AppState>) -> Resul
     }
 
     if !to_ask.is_empty() {
-        let reply = complete(llm::RATE_SYSTEM, &llm::rate_user_prompt(&to_ask), 4096).await?;
+        let reply = complete(&paw, &state, llm::RATE_SYSTEM, &llm::rate_user_prompt(&to_ask), 4096).await?;
         let ratings = llm::parse_ratings(&reply).map_err(|e| format!("{e:#}"))?;
         for r in ratings {
             let Some((path, sig)) = pending.get(r.id.wrapping_sub(1)) else { continue };
@@ -715,27 +642,9 @@ pub async fn rate_notes(paths: Vec<String>, state: State<'_, AppState>) -> Resul
     Ok(out)
 }
 
-/// One prompt through whichever backend is active, as plain text.
-async fn complete(system: &str, user: &str, max_tokens: u32) -> Result<String, String> {
-    if llm::provider() == llm::Provider::Copilot {
-        let cli = copilot_cli()?;
-        return llm::copilot_run(&cli, &format!("{system}\n\n---\n\n{user}"), 300, |_| {})
-            .await
-            .map_err(|e| format!("{e:#}"));
-    }
-    let mut cli_err = None;
-    if let Some(cli) = llm::find_claude_cli() {
-        match llm::complete_via_cli(&cli, &format!("{system}\n\n---\n\n{user}"), 300).await {
-            Ok(reply) => return Ok(reply),
-            Err(err) => cli_err = Some(cli_failure(&cli, "rating", err).await),
-        }
-    }
-    if let Some(api_key) = llm::get_api_key() {
-        return llm::complete_via_api(&api_key, system, user, max_tokens)
-            .await
-            .map_err(|e| format!("{e:#}"));
-    }
-    Err(cli_err.unwrap_or_else(|| NO_BACKEND.to_string()))
+/// One prompt through Paw, as plain text.
+async fn complete(paw: &Paw, state: &State<'_, AppState>, system: &str, user: &str, max_tokens: u32) -> Result<String, String> {
+    paw.complete(&chosen_model(state), system, user, Some(max_tokens), |_| {}).await
 }
 
 // --- Reorganize the vault ------------------------------------------------------
@@ -757,6 +666,7 @@ fn vault_root(vault: &str, state: &AppState) -> Result<PathBuf, String> {
 pub async fn propose_reorganization(
     vault: String,
     exclude: Vec<String>,
+    paw: State<'_, Paw>,
     state: State<'_, AppState>,
 ) -> Result<crate::reorganize::Proposal, String> {
     let root = vault_root(&vault, &state)?;
@@ -771,7 +681,7 @@ pub async fn propose_reorganization(
     }
     let prompt = crate::reorganize::user_prompt(&root, &notes);
     // A move per note; leave room for large vaults.
-    let reply = complete(crate::reorganize::SYSTEM, &prompt, 32_000).await?;
+    let reply = complete(&paw, &state, crate::reorganize::SYSTEM, &prompt, 32_000).await?;
     crate::reorganize::build_proposal(&root, &notes, &reply).map_err(|e| format!("{e:#}"))
 }
 
@@ -781,6 +691,7 @@ pub async fn propose_reorganization(
 pub fn apply_reorganization(
     vault: String,
     moves: Vec<crate::reorganize::Move>,
+    paw: State<'_, Paw>,
     state: State<'_, AppState>,
 ) -> Result<crate::reorganize::ApplyReport, String> {
     let root = vault_root(&vault, &state)?;
@@ -793,6 +704,10 @@ pub fn apply_reorganization(
         ensure_within_vaults(to, &state)?;
     }
     let report = crate::reorganize::apply(&root, &pairs).map_err(|e| format!("{e:#}"))?;
+    // All moved (or none): the notes' chats go with them.
+    for (from, to) in &pairs {
+        paw.chats.moved(&from.to_string_lossy(), &to.to_string_lossy());
+    }
     Ok(report)
 }
 
@@ -866,17 +781,17 @@ pub fn write_label_colors(
 /// Puts missing accents back into a selection (⌘⇧D). The editor checks the
 /// reply changed nothing but accents before applying it.
 #[tauri::command]
-pub async fn restore_diacritics(text: String) -> Result<String, String> {
+pub async fn restore_diacritics(text: String, paw: State<'_, Paw>, state: State<'_, AppState>) -> Result<String, String> {
     // Truncating would silently drop the end of the selection, so refuse instead.
     if text.chars().count() > 40_000 {
         return Err("The selection is too long — restore accents a section at a time.".to_string());
     }
-    complete(llm::DIACRITICS_PROMPT, &format!("Text:\n{text}"), 16_000).await
+    complete(&paw, &state, llm::DIACRITICS_PROMPT, &format!("Text:\n{text}"), 16_000).await
 }
 
 /// Translates a selection into `language` (⌘⇧T).
 #[tauri::command]
-pub async fn translate(text: String, language: String) -> Result<String, String> {
+pub async fn translate(text: String, language: String, paw: State<'_, Paw>, state: State<'_, AppState>) -> Result<String, String> {
     let language = language.trim();
     if language.is_empty() {
         return Err("No target language.".to_string());
@@ -884,7 +799,7 @@ pub async fn translate(text: String, language: String) -> Result<String, String>
     if text.chars().count() > 40_000 {
         return Err("The selection is too long — translate a section at a time.".to_string());
     }
-    complete(llm::TRANSLATE_PROMPT, &format!("Target language: {language}\n\nText:\n{text}"), 16_000).await
+    complete(&paw, &state, llm::TRANSLATE_PROMPT, &format!("Target language: {language}\n\nText:\n{text}"), 16_000).await
 }
 
 // --- Hidden notes -------------------------------------------------------------------

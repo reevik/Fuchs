@@ -14,9 +14,8 @@ import { notifyVaultChanged } from "../lib/contentIndex";
 import { deletePath as deleteOne, movePath as moveOne } from "../lib/api";
 import {
   applyReorganization,
-  CLI_NOT_LOGGED_IN,
-  COPILOT_CLI_MISSING,
-  getAiSettings,
+  pawProblem,
+  pawStatus,
   proposeReorganization,
   type Move,
   type ReorgProposal,
@@ -1260,8 +1259,8 @@ function TameStatus({
   onCancelPlan: () => void;
   onToggleStubs: () => void;
 }) {
-  const { data: ai } = useQuery({ queryKey: ["ai-settings"], queryFn: getAiSettings });
-  const provider = ai?.provider === "copilot" ? "GitHub Copilot" : "Claude";
+  const { data: paw } = useQuery({ queryKey: ["paw-status"], queryFn: () => pawStatus() });
+  const provider = paw?.using ? paw.using.slice(paw.using.indexOf("/") + 1) : "Paw";
   const notes = (n: number) => `${n} note${n === 1 ? "" : "s"}`;
 
   if (plan) {
@@ -1319,11 +1318,13 @@ function TameStatus({
     let message: string;
     if (last.error) {
       const why =
-        last.error === CLI_NOT_LOGGED_IN
-          ? "the Claude CLI isn't logged in — run `claude auth login`, then try again"
-          : last.error === COPILOT_CLI_MISSING
-            ? "the GitHub Copilot CLI isn't installed"
-            : last.error;
+        pawProblem(last.error) === "missing"
+          ? "Paw isn't running — start it, then try again"
+          : pawProblem(last.error) === "outdated"
+            ? "Paw needs an update"
+            : pawProblem(last.error) === "no-model"
+              ? "Paw has no model yet — connect a provider in Paw's Settings"
+              : last.error;
       message = `Stopped: ${why}. Ratings made so far are kept.`;
     } else if (last.cancelled) {
       message = `Stopped after rating ${notes(last.rated)}. Run it again to finish; rated notes are skipped.`;
@@ -1434,8 +1435,9 @@ type Reorg =
 
 function errorText(e: unknown): string {
   const text = typeof e === "string" ? e : e instanceof Error ? e.message : String(e);
-  if (text === CLI_NOT_LOGGED_IN) return "The Claude CLI isn't logged in — run `claude auth login`, then try again.";
-  if (text === COPILOT_CLI_MISSING) return "The GitHub Copilot CLI isn't installed.";
+  if (pawProblem(text) === "missing") return "Paw isn't running — start it, then try again.";
+  if (pawProblem(text) === "outdated") return "Paw needs an update.";
+  if (pawProblem(text) === "no-model") return "Paw has no model yet — connect a provider in Paw's Settings.";
   return text;
 }
 

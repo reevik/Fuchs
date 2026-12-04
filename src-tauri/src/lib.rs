@@ -1,6 +1,7 @@
 mod commands;
 mod fs_vault;
 mod llm;
+mod paw;
 mod reorganize;
 
 use std::sync::Mutex;
@@ -23,27 +24,21 @@ pub struct VaultRef {
 pub struct AppState {
     pub vaults: Mutex<Vec<VaultRef>>,
     pub vaults_path: std::path::PathBuf,
-    /// The AI provider and the model chosen for each.
+    /// The Paw model Fuchs uses.
     pub ai: Mutex<llm::AiSettings>,
     pub settings_path: std::path::PathBuf,
 }
 
-/// Reads the AI settings. Files written before providers existed hold a single
-/// `{"model": "..."}`, which was always a Claude model, so carry it over as one.
+/// Reads the AI settings. Files from before Paw hold a provider and a model
+/// per provider, which mean nothing to Paw: they read as Paw's default.
 fn load_ai_settings(path: &std::path::Path) -> llm::AiSettings {
-    let Some(v) = std::fs::read_to_string(path)
+    std::fs::read_to_string(path)
         .ok()
         .and_then(|c| serde_json::from_str::<serde_json::Value>(&c).ok())
-    else {
-        return llm::AiSettings::default();
-    };
-    if let Ok(settings) = serde_json::from_value::<llm::AiSettings>(v.clone()) {
-        return settings;
-    }
-    llm::AiSettings {
-        claude_model: v.get("model").and_then(|m| m.as_str()).unwrap_or("").to_string(),
-        ..Default::default()
-    }
+        .and_then(|v| Some(llm::AiSettings { model: v.get("model")?.as_str()?.to_string() }))
+        // A model from before Paw names no provider.
+        .filter(|a| a.model.contains('/'))
+        .unwrap_or_default()
 }
 
 fn load_vaults(path: &std::path::Path) -> Vec<VaultRef> {
@@ -53,20 +48,49 @@ fn load_vaults(path: &std::path::Path) -> Vec<VaultRef> {
     serde_json::from_str(&contents).unwrap_or_default()
 }
 
+/// How much of the window's native blur shows, 0 (none: the desktop shows
+/// through) … 1 (fully frosted). Settings ▸ Appearance ▸ Opacity.
+#[tauri::command]
+fn set_window_blur(window: tauri::WebviewWindow, alpha: f64) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        // window-vibrancy tags its NSVisualEffectView with this number.
+        const NS_VIEW_TAG_BLUR_VIEW: isize = 91376254;
+        let alpha = alpha.clamp(0.0, 1.0);
+        let w = window.clone();
+        window
+            .run_on_main_thread(move || {
+                use objc2_app_kit::NSView;
+                if let Ok(ptr) = w.ns_view() {
+                    // SAFETY: Tauri's ns_view is the window's live NSView, and
+                    // AppKit is only touched here, on the main thread.
+                    let view: &NSView = unsafe { &*(ptr as *const NSView) };
+                    if let Some(blur) = view.viewWithTag(NS_VIEW_TAG_BLUR_VIEW) {
+                        blur.setAlphaValue(alpha);
+                    }
+                }
+            })
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (window, alpha);
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
-        // Native menu bar: the app menu ("Reevik") holds Preferences…, plus a
+        // Native menu bar: the app menu ("Fuchs") holds Preferences…, plus a
         // "Vault" menu whose "Open Vault…" item returns to the vault chooser.
         .menu(|handle| {
             let preferences =
                 MenuItem::with_id(handle, "vault.settings", "Preferences…", true, Some("CmdOrCtrl+,"))?;
             // An in-app About page rather than the native panel, which has no
             // room for the licence and the list of open-source components.
-            let about = MenuItem::with_id(handle, "app.about", "About Reevik", true, None::<&str>)?;
-            let app_menu = SubmenuBuilder::new(handle, "Reevik")
+            let about = MenuItem::with_id(handle, "app.about", "About Fuchs", true, None::<&str>)?;
+            let app_menu = SubmenuBuilder::new(handle, "Fuchs")
                 .item(&about)
                 .separator()
                 .item(&preferences)
@@ -293,9 +317,8 @@ pub fn run() {
             {
                 use window_vibrancy::{apply_vibrancy, NSVisualEffectMaterial, NSVisualEffectState};
                 let window = app.get_webview_window("main").expect("main window exists");
-                // Force light appearance so the vibrancy material renders its light
-                // variant regardless of the user's system Light/Dark setting.
-                let _ = window.set_theme(Some(tauri::Theme::Light));
+                // Light or Dark is the frontend's call (Settings ▸ Appearance): it
+                // sets the window theme, which the vibrancy material follows.
                 apply_vibrancy(
                     &window,
                     NSVisualEffectMaterial::Sidebar,
@@ -313,8 +336,7 @@ pub fn run() {
             let vaults = load_vaults(&vaults_path);
             let settings_path = config_dir.join("settings.json");
             let ai = load_ai_settings(&settings_path);
-            // Apply the saved provider and models before any AI call can be made.
-            llm::apply_settings(&ai);
+            app.manage(paw::Paw::new(&config_dir));
 
             app.manage(AppState {
                 vaults: Mutex::new(vaults),
@@ -326,6 +348,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            set_window_blur,
             commands::list_vaults,
             commands::add_vault,
             commands::create_vault,
@@ -347,16 +370,17 @@ pub fn run() {
             commands::open_external,
             commands::read_image_data_url,
             commands::save_attachment,
-            commands::is_llm_configured,
-            commands::ai_backend,
-            commands::set_llm_api_key,
+            commands::paw_status,
+            commands::open_paw,
             commands::get_ai_settings,
-            commands::set_provider,
             commands::set_model,
             commands::suggest_improvements,
             commands::find_references,
             commands::rephrase,
             commands::chat,
+            commands::chat_thread,
+            commands::save_chat_thread,
+            commands::clear_chat,
             commands::app_version,
             commands::note_signatures,
             commands::rate_notes,
@@ -370,6 +394,16 @@ pub fn run() {
             commands::read_hidden,
             commands::write_hidden,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            // The notes' chat sessions in Paw close with Fuchs (their
+            // conversations stay, and come back next time).
+            if let tauri::RunEvent::Exit = event {
+                let paw = app.state::<paw::Paw>();
+                tauri::async_runtime::block_on(async {
+                    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), paw.close_all()).await;
+                });
+            }
+        });
 }

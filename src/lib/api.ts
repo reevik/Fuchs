@@ -1,10 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
-  AiBackend,
-  AiProvider,
   AiSettings,
   ChatMessage,
   ContentIndexEntry,
+  PawStatus,
   ReferenceResult,
   Review,
   TreeNode,
@@ -141,56 +140,57 @@ export function saveAttachment(notePath: string, dataBase64: string, ext: string
   return invoke("save_attachment", { notePath, dataBase64, ext });
 }
 
-// --- AI agent ---
-export function isLlmConfigured(): Promise<boolean> {
-  return invoke("is_llm_configured");
+// --- AI agent: everything runs in Paw ---
+
+/** Paw isn't running, or isn't installed. */
+export const PAW_NOT_RUNNING = "paw-not-running";
+/** Paw runs, but is too old for Fuchs. */
+export const PAW_OUTDATED = "paw-outdated";
+/** Paw runs, but no provider is connected in it. */
+export const PAW_NO_MODEL = "paw-no-model";
+
+export type PawProblem = "missing" | "outdated" | "no-model";
+
+/** The Paw problem an AI call failed with, if that's why it failed. */
+export function pawProblem(error: unknown): PawProblem | null {
+  const text = typeof error === "string" ? error : error instanceof Error ? error.message : "";
+  if (text === PAW_NOT_RUNNING) return "missing";
+  if (text === PAW_OUTDATED) return "outdated";
+  if (text === PAW_NO_MODEL) return "no-model";
+  return null;
 }
 
-export function aiBackend(): Promise<AiBackend> {
-  return invoke("ai_backend");
+/** Fired on `window` when an AI call finds Paw missing, so the app can say so. */
+export const PAW_PROBLEM_EVENT = "fuchs:paw-problem";
+
+/** An AI call: when it fails because of Paw, the app hears about it too. */
+function viaPaw<T>(call: Promise<T>): Promise<T> {
+  return call.catch((e) => {
+    const problem = pawProblem(e);
+    if (problem) window.dispatchEvent(new CustomEvent(PAW_PROBLEM_EVENT, { detail: problem }));
+    throw e;
+  });
 }
 
-export function setLlmApiKey(key: string): Promise<void> {
-  return invoke("set_llm_api_key", { key });
+/** Whether Paw runs, its providers and models, and the model Fuchs uses.
+ *  `rescan` has Paw check its providers again. */
+export function pawStatus(rescan = false): Promise<PawStatus> {
+  return invoke("paw_status", { rescan });
 }
 
-/** The AI provider and the model chosen for each; "" means that backend's own default. */
+/** Start Paw.app. */
+export function openPaw(): Promise<void> {
+  return invoke("open_paw");
+}
+
 export function getAiSettings(): Promise<AiSettings> {
   return invoke("get_ai_settings");
 }
 
-export function setProvider(provider: AiProvider): Promise<AiSettings> {
-  return invoke("set_provider", { provider });
+/** The Paw model to use, `provider/model`; "" for Paw's default. */
+export function setModel(model: string): Promise<AiSettings> {
+  return invoke("set_model", { model });
 }
-
-/** Sets the model for one provider; each keeps its own choice. */
-export function setModel(provider: AiProvider, model: string): Promise<AiSettings> {
-  return invoke("set_model", { provider, model });
-}
-
-export interface ModelOption {
-  id: string;
-  label: string;
-  note: string;
-}
-
-/** Models offered in Settings, per provider. "" keeps that CLI's own default. */
-export const MODEL_OPTIONS: Record<AiProvider, ModelOption[]> = {
-  claude: [
-    { id: "", label: "Default", note: "Use the backend's configured model" },
-    { id: "claude-opus-5-5", label: "Opus 5.5", note: "Most capable" },
-    { id: "claude-sonnet-5-5", label: "Sonnet 5.5", note: "Balanced" },
-    { id: "claude-haiku-5-5", label: "Haiku 5.5", note: "Fastest, cheapest" },
-  ],
-  // Filled in from the installed Copilot CLI once its exact model ids are
-  // confirmed; until then it runs on the default from your Copilot plan.
-  copilot: [{ id: "", label: "Default", note: "Your Copilot plan's default model" }],
-};
-
-export const PROVIDERS: { id: AiProvider; label: string }[] = [
-  { id: "claude", label: "Claude" },
-  { id: "copilot", label: "GitHub Copilot" },
-];
 
 /** Open the native print panel for the main window (macOS offers "Save as PDF"). */
 export function printPage(): Promise<void> {
@@ -203,7 +203,7 @@ export function setToolbarChecked(checked: boolean): Promise<void> {
 }
 
 export function suggestImprovements(text: string): Promise<Review> {
-  return invoke("suggest_improvements", { text });
+  return viaPaw(invoke("suggest_improvements", { text }));
 }
 
 /** Research the note's topic and return real, web-searched sources. */
@@ -218,28 +218,32 @@ export function openExternal(url: string): Promise<void> {
 
 /** Rephrase a selected span; returns the rephrased text. */
 export function rephrase(text: string): Promise<string> {
-  return invoke("rephrase", { text });
+  return viaPaw(invoke("rephrase", { text }));
 }
 
 /**
- * One turn of the Editorial chat. `messages` is the full transcript (the backend
- * keeps no session), and the open note travels alongside it so the agent always
- * sees the current text rather than a stale copy from earlier in the thread.
+ * One turn of a note's Editorial chat. The note has its own session in Paw,
+ * which keeps the conversation; its current text goes along so the agent never
+ * answers against a stale copy. `context`: what came of the last reply's edits.
+ * The reply streams as `ai:chat-progress` events `{ note, text }`.
  */
-export function chat(
-  messages: ChatMessage[],
-  notePath: string | null,
-  noteText: string,
-): Promise<string> {
-  return invoke("chat", { messages, notePath, noteText });
+export function chat(notePath: string, noteText: string, message: string, context?: string): Promise<string> {
+  return viaPaw(invoke("chat", { notePath, noteText, message, context }));
 }
 
-/** The error a backend call returns, instead of a raw message, when the Claude
- *  CLI has no usable login. Panels show the fix rather than the failure. */
-export const CLI_NOT_LOGGED_IN = "claude-cli-not-logged-in";
+/** A note's chat, as the panel shows it. */
+export function chatThread(notePath: string): Promise<ChatMessage[]> {
+  return invoke("chat_thread", { notePath });
+}
 
-/** Returned instead of a raw error when Copilot is selected but its CLI isn't installed. */
-export const COPILOT_CLI_MISSING = "copilot-cli-missing";
+export function saveChatThread(notePath: string, messages: ChatMessage[]): Promise<void> {
+  return invoke("save_chat_thread", { notePath, messages });
+}
+
+/** Clear a note's chat; Paw forgets the conversation too. */
+export function clearChat(notePath: string): Promise<void> {
+  return invoke("clear_chat", { notePath });
+}
 
 /** The version as shown to people, e.g. "1.1.0.beta" (manifests hold plain semver). */
 export function appVersion(): Promise<string> {
@@ -271,7 +275,7 @@ export function noteSignatures(paths: string[]): Promise<NoteSignature[]> {
 
 /** Rates a small batch of notes for completeness (the caller batches). */
 export function rateNotes(paths: string[]): Promise<RatedNote[]> {
-  return invoke("rate_notes", { paths });
+  return viaPaw(invoke("rate_notes", { paths }));
 }
 
 // --- Reorganize the vault ---
@@ -298,7 +302,7 @@ export interface ReorgReport {
 
 /** Ask the AI for a folder per note, leaving out `exclude` (hidden notes). Read-only. */
 export function proposeReorganization(vault: string, exclude: string[] = []): Promise<ReorgProposal> {
-  return invoke("propose_reorganization", { vault, exclude });
+  return viaPaw(invoke("propose_reorganization", { vault, exclude }));
 }
 
 /** Move notes, keeping their links working. Reverse the moves to undo. */
@@ -324,12 +328,12 @@ export function writeLabelColors(vault: string, colors: Record<string, string>):
 
 /** Put missing accents back into `text` (⌘⇧D). */
 export function restoreDiacritics(text: string): Promise<string> {
-  return invoke("restore_diacritics", { text });
+  return viaPaw(invoke("restore_diacritics", { text }));
 }
 
 /** Translate `text` into `language` (⌘⇧T). */
 export function translate(text: string, language: string): Promise<string> {
-  return invoke("translate", { text, language });
+  return viaPaw(invoke("translate", { text, language }));
 }
 
 // --- Hidden notes ---

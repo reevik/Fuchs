@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Reevik",
+  "productName": "Fuchs",
   "version": "1.8.0",
   "identifier": "com.reevik.markdown-editor",
   "build": {
@@ -13,7 +13,7 @@
     "macOSPrivateApi": true,
     "windows": [
       {
-        "title": "Reevik",
+        "title": "Fuchs",
         "width": 1280,
         "height": 820,
         "minWidth": 960,

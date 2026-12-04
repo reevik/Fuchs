@@ -4,7 +4,22 @@
     <meta charset="UTF-8" />
     <link rel="icon" type="image/png" href="/app-icon.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Reevik</title>
+    <title>Fuchs</title>
+    <script>
+      // Apply the last theme's colours before the first paint, so the app never
+      // flashes the default colours at launch. Written by src/lib/themes.ts.
+      try {
+        var c = JSON.parse(localStorage.getItem("appearance.cache") || "null");
+        if (c) {
+          var mode = c.mode === "light" || c.mode === "dark" ? c.mode
+            : matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+          var t = c[mode], s = document.documentElement.style;
+          for (var k in t.vars) s.setProperty(k, t.vars[k]);
+          s.colorScheme = t.scheme;
+          document.documentElement.dataset.appearance = t.scheme;
+        }
+      } catch (e) {}
+    </script>
   </head>
 
   <body>

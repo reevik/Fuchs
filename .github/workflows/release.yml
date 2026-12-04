@@ -63,13 +63,13 @@ jobs:
           # For a faster, Apple-Silicon-only build, drop this line.
           args: --target universal-apple-darwin
           tagName: ${{ github.ref_type == 'tag' && github.ref_name || format('v0.0.0-dev.{0}', github.run_number) }}
-          releaseName: Reevik ${{ github.ref_type == 'tag' && github.ref_name || format('dev build {0}', github.run_number) }}
+          releaseName: Fuchs ${{ github.ref_type == 'tag' && github.ref_name || format('dev build {0}', github.run_number) }}
           releaseBody: |
             Automated macOS build.
 
             Universal DMG (Intel + Apple Silicon), signed with a Developer ID
             certificate and notarized by Apple. Download, open the DMG, and drag
-            **Reevik** to Applications — no Gatekeeper warning, no `xattr` workaround.
+            **Fuchs** to Applications — no Gatekeeper warning, no `xattr` workaround.
           releaseDraft: false
           # Mark manual runs and semver pre-releases (v1.2.3-alpha, -beta, -rc) as prereleases.
           prerelease: ${{ github.ref_type != 'tag' || contains(github.ref_name, '-') }}

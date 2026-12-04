@@ -84,7 +84,7 @@ export default function CommandPalette({ commands, onClose }: Props) {
   let lastGroup = "";
 
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/30 p-6 pt-[12vh]" onClick={onClose}>
+    <div className="fixed inset-0 z-50 flex items-start justify-center bg-[rgb(0_0_0/0.3)] p-6 pt-[12vh]" onClick={onClose}>
       <div
         className="content-pane rise w-full max-w-xl overflow-hidden rounded-2xl shadow-2xl"
         onClick={(e) => e.stopPropagation()}
