@@ -128,7 +128,7 @@ fn build_review(raw: Value) -> Review {
 
 /// Reads the reviewer's reply.
 pub fn parse_review(reply: &str) -> Result<Review> {
-    let raw = find_json_object(reply).with_context(|| not_json(reply))?;
+    let raw = find_json(reply, is_review).with_context(|| not_json(reply))?;
     Ok(build_review(raw))
 }
 
@@ -147,19 +147,35 @@ pub fn rephrase_prompt(text: &str) -> String {
     format!("Text to rephrase:\n\n{snippet}")
 }
 
-/// The first JSON object in a model's reply, wherever it is: bare, in a code
-/// fence, or with prose around it (which may hold braces of its own).
-pub fn find_json_object(s: &str) -> Option<Value> {
-    s.match_indices('{').take(64).find_map(|(i, _)| {
+/// The first JSON object in a model's reply that `accept`s, wherever it is:
+/// bare, in a code fence, or with prose around it (which may hold braces, or
+/// JSON of some other shape, of its own).
+pub fn find_json(s: &str, accept: fn(&Value) -> bool) -> Option<Value> {
+    s.match_indices('{').take(256).find_map(|(i, _)| {
         match serde_json::Deserializer::from_str(&s[i..]).into_iter::<Value>().next() {
-            Some(Ok(v @ Value::Object(_))) => Some(v),
+            Some(Ok(v @ Value::Object(_))) if accept(&v) => Some(v),
             _ => None,
         }
     })
 }
 
-/// Added to the prompt when the first answer had no JSON in it.
-pub const JSON_REMINDER: &str = "\n\nReply with the JSON object only, exactly as specified: no prose before or after it.";
+/// JSON shaped like a review: a model that lost the instructions makes up
+/// its own shape (a bare summary, say), which isn't one.
+pub fn is_review(v: &Value) -> bool {
+    v.get("suggestions").is_some_and(Value::is_array) || v.get("quality").is_some_and(Value::is_object)
+}
+
+/// JSON shaped like the rater's answer.
+pub fn is_ratings(v: &Value) -> bool {
+    v.get("ratings").is_some_and(Value::is_array)
+}
+
+/// The second ask, after an answer that wasn't in the format asked for. The
+/// instructions come along in full: some providers give the system prompt
+/// little weight, or drop it.
+pub fn retry_prompt(system: &str, user: &str) -> String {
+    format!("{user}\n\n---\n\nYour last answer was not in the format required. Follow these instructions exactly, and reply with the JSON object only:\n\n{system}")
+}
 
 /// What the author is told when the model's answer had no JSON in it.
 pub fn not_json(reply: &str) -> String {
@@ -171,7 +187,7 @@ pub fn not_json(reply: &str) -> String {
     if start.len() < reply.len() {
         start.push('…');
     }
-    format!("The model answered in prose instead of the expected format: “{start}” Try again, or pick another model in Settings › AI.")
+    format!("The model didn't answer in the format Fuchs needs. It wrote: “{start}” Try again, or pick another model in Settings › AI.")
 }
 
 // --- Editorial chat --------------------------------------------------------
@@ -255,7 +271,7 @@ pub fn rate_user_prompt(notes: &[(usize, String, usize, String)]) -> String {
 /// Parses the rater's JSON. Unknown verdicts become "unfinished", the safe
 /// middle: never let a garbled reply mark a note for deletion.
 pub fn parse_ratings(reply: &str) -> Result<Vec<Rating>> {
-    let raw = find_json_object(reply).with_context(|| not_json(reply))?;
+    let raw = find_json(reply, is_ratings).with_context(|| not_json(reply))?;
     let items = raw.get("ratings").and_then(Value::as_array).context("no ratings array")?;
     Ok(items
         .iter()
@@ -298,19 +314,19 @@ mod tests {
     #[test]
     fn finds_the_object_however_it_is_wrapped() {
         let bare = r#"{"summary":"ok","suggestions":[]}"#;
-        assert_eq!(find_json_object(bare).unwrap()["summary"], "ok");
+        assert_eq!(find_json(bare, is_review).unwrap()["summary"], "ok");
         let fenced = format!("Here you go:\n```json\n{bare}\n```\nHope that helps {{smile}}.");
-        assert_eq!(find_json_object(&fenced).unwrap()["summary"], "ok");
-        // Braces in the prose before it are skipped.
-        let braced = format!("Using {{these}} rules: {bare}");
-        assert_eq!(find_json_object(&braced).unwrap()["summary"], "ok");
+        assert_eq!(find_json(&fenced, is_review).unwrap()["summary"], "ok");
+        // Braces in the prose before it are skipped, and so is JSON of another shape.
+        let braced = format!("Using {{these}} rules and {{\"draft\":1}}: {bare}");
+        assert_eq!(find_json(&braced, is_review).unwrap()["summary"], "ok");
     }
 
     #[test]
     fn prose_and_empty_answers_say_what_happened() {
-        assert!(find_json_object("I can't review this document.").is_none());
+        assert!(find_json("I can't review this document.", is_review).is_none());
         let e = parse_review("I can't review this document.").err().unwrap().to_string();
-        assert!(e.contains("answered in prose") && e.contains("I can't review"), "{e}");
+        assert!(e.contains("format Fuchs needs") && e.contains("I can't review"), "{e}");
         let e = parse_review("  \n").err().unwrap().to_string();
         assert!(e.contains("empty answer"), "{e}");
         assert!(not_json(&"x".repeat(500)).contains('…'));
@@ -321,5 +337,21 @@ mod tests {
         let r = parse_review("```json\n{\"quality\":{\"score\":70,\"verdict\":\"Fine\"},\"summary\":\"s\",\"suggestions\":[{\"title\":\"t\",\"original\":\"a\",\"replacement\":\"b\"}]}\n```").unwrap();
         assert_eq!(r.quality.unwrap().score, 70);
         assert_eq!(r.suggestions.len(), 1);
+    }
+
+    #[test]
+    fn json_of_another_shape_is_not_a_review() {
+        // What a model that lost the instructions sends: a summary, no review.
+        let made_up = r#"{"summary":"Reads like rough notes.","strengths":["short"],"issues":["no headings"]}"#;
+        assert!(find_json(made_up, is_review).is_none());
+        assert!(parse_review(made_up).is_err());
+        assert!(find_json(made_up, is_ratings).is_none());
+        assert!(is_ratings(&serde_json::json!({ "ratings": [] })));
+    }
+
+    #[test]
+    fn the_retry_carries_the_instructions() {
+        let p = retry_prompt(SYSTEM_PROMPT, &review_prompt("# Note"));
+        assert!(p.starts_with("Review this Markdown document:") && p.contains(SYSTEM_PROMPT));
     }
 }
