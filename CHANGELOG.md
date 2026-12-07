@@ -4,6 +4,13 @@ All notable changes to Fuchs (called Reevik until 1.8.0) are recorded here. The 
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.4] — 2026-12-07
+
+### Fixed
+
+- **Selected text in the editor takes the theme's selection colour.** Dark themes
+  showed a fixed light lavender instead.
+
 ## [2.0.3] — 2026-12-07
 
 ### Added
