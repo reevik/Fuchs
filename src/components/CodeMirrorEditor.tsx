@@ -174,8 +174,10 @@ const theme = EditorView.theme(
       caretColor: "var(--accent)",
     },
     ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--accent)", borderLeftWidth: "2px" },
+    // CodeMirror's own focused-selection rule (a fixed lavender) is more
+    // specific than any selector here, so the theme's colour must win outright.
     "&.cm-focused .cm-selectionBackground, .cm-selectionBackground": {
-      backgroundColor: "var(--selection)",
+      background: "var(--selection) !important",
     },
     ".cm-line": { padding: "0 2px" },
   },
