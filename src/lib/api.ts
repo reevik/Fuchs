@@ -120,6 +120,13 @@ export async function movePath(from: string, dir: string): Promise<string> {
   return invoke("move_path", { from, dir });
 }
 
+/** Copy a file/folder into `dir` (its own folder duplicates it); returns the
+ *  copy's path. A clashing name becomes "Name copy", "Name copy 2"… */
+export async function copyPath(from: string, dir: string): Promise<string> {
+  await writesUnder(from);
+  return invoke("copy_path", { from, dir });
+}
+
 export async function deletePath(path: string): Promise<void> {
   await writesUnder(path);
   return invoke("delete_path", { path });

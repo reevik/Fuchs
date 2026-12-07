@@ -218,6 +218,18 @@ pub fn move_path(from: String, dir: String, paw: State<'_, Paw>, state: State<'_
     Ok(to)
 }
 
+/// Copies a note or folder into `dir` (its own folder makes a duplicate).
+#[tauri::command(async)]
+pub fn copy_path(from: String, dir: String, state: State<'_, AppState>) -> Result<String, String> {
+    let f = PathBuf::from(&from);
+    let d = PathBuf::from(&dir);
+    ensure_within_vaults(&f, &state)?;
+    ensure_within_vaults(&d, &state)?;
+    fs_vault::copy_into(&f, &d)
+        .map(|p| p.to_string_lossy().to_string())
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command(async)]
 pub async fn delete_path(path: String, paw: State<'_, Paw>, state: State<'_, AppState>) -> Result<(), String> {
     let p = PathBuf::from(&path);

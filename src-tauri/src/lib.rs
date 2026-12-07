@@ -362,6 +362,7 @@ pub fn run() {
             commands::create_folder,
             commands::rename_path,
             commands::move_path,
+            commands::copy_path,
             commands::import_files,
             commands::delete_path,
             commands::set_toolbar_checked,

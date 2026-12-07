@@ -334,6 +334,55 @@ pub fn move_into(from: &Path, dir: &Path) -> Result<PathBuf> {
     Ok(target)
 }
 
+/// Copies a note or a folder (with everything in it) into `dir`, never
+/// overwriting: if the name is taken there, the copy is called "Name copy",
+/// then "Name copy 2" and so on, as in Finder. Symbolic links are skipped, so
+/// a copy can't pull in anything from outside the vault. Returns the new path.
+pub fn copy_into(from: &Path, dir: &Path) -> Result<PathBuf> {
+    if !dir.is_dir() {
+        bail!("{} is not a directory", dir.display());
+    }
+    let meta = std::fs::symlink_metadata(from).with_context(|| format!("reading {}", from.display()))?;
+    if meta.is_dir() && dir.starts_with(from) {
+        bail!("can't copy a folder into itself");
+    }
+    let name = from.file_name().and_then(|n| n.to_str()).context("path has no name")?;
+    let (stem, ext) = match (meta.is_file(), name.rfind('.')) {
+        (true, Some(i)) if i > 0 => (&name[..i], &name[i..]),
+        _ => (name, ""),
+    };
+    let mut target = dir.join(name);
+    let mut n = 1;
+    while target.exists() {
+        let suffix = if n == 1 { " copy".to_string() } else { format!(" copy {n}") };
+        target = dir.join(format!("{stem}{suffix}{ext}"));
+        n += 1;
+    }
+    if meta.is_dir() {
+        copy_dir(from, &target)?;
+    } else if meta.is_file() {
+        std::fs::copy(from, &target).with_context(|| format!("copying {}", from.display()))?;
+    } else {
+        bail!("{} can't be copied", from.display());
+    }
+    Ok(target)
+}
+
+fn copy_dir(from: &Path, to: &Path) -> Result<()> {
+    std::fs::create_dir(to).with_context(|| format!("creating {}", to.display()))?;
+    for entry in std::fs::read_dir(from).with_context(|| format!("reading {}", from.display()))? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let dest = to.join(entry.file_name());
+        if kind.is_dir() {
+            copy_dir(&entry.path(), &dest)?;
+        } else if kind.is_file() {
+            std::fs::copy(entry.path(), &dest).with_context(|| format!("copying {}", entry.path().display()))?;
+        }
+    }
+    Ok(())
+}
+
 pub fn read_note(path: &Path) -> Result<String> {
     std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))
 }
@@ -630,5 +679,28 @@ mod tests {
                 ("old".to_string(), "file", 1),
             ]
         );
+    }
+
+    #[test]
+    fn copies_get_finder_names_and_folders_come_whole() {
+        let f = Fixture::new("copy-into");
+        let root = &f.0;
+        std::fs::write(root.join("Note.md"), "hi").unwrap();
+        std::fs::create_dir_all(root.join("Folder/Inner")).unwrap();
+        std::fs::write(root.join("Folder/Inner/Deep.md"), "deep").unwrap();
+        std::fs::create_dir(root.join("Other")).unwrap();
+
+        // Into the same folder: "copy", then "copy 2".
+        assert_eq!(copy_into(&root.join("Note.md"), root).unwrap(), root.join("Note copy.md"));
+        assert_eq!(copy_into(&root.join("Note.md"), root).unwrap(), root.join("Note copy 2.md"));
+        // Into another folder the name stays.
+        assert_eq!(copy_into(&root.join("Note.md"), &root.join("Other")).unwrap(), root.join("Other/Note.md"));
+        // Folders come with everything in them.
+        let copy = copy_into(&root.join("Folder"), root).unwrap();
+        assert_eq!(copy, root.join("Folder copy"));
+        assert_eq!(std::fs::read_to_string(copy.join("Inner/Deep.md")).unwrap(), "deep");
+        // Never into itself.
+        assert!(copy_into(&root.join("Folder"), &root.join("Folder/Inner")).is_err());
+        assert_eq!(std::fs::read_to_string(root.join("Note.md")).unwrap(), "hi");
     }
 }

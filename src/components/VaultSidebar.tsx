@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
+  copyPath,
   createFolder,
   createNote,
   deletePath,
@@ -9,7 +10,9 @@ import {
   movePath,
   readVaultTree,
   renamePath,
+  revealInFinder,
 } from "../lib/api";
+import ContextMenu, { type MenuItem } from "./ContextMenu";
 import { notifyVaultChanged } from "../lib/contentIndex";
 import { deletePath as deleteOne, movePath as moveOne } from "../lib/api";
 import {
@@ -198,6 +201,11 @@ export default function VaultSidebar({
   const [collapsed, setCollapsed] = useState<Set<string>>(() => loadCollapsed(activeVault.path));
   const [creating, setCreating] = useState<Creating>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
+  /** The open right-click menu; `node` is null on the tree's empty space. */
+  const [menu, setMenu] = useState<{ x: number; y: number; node: TreeNode | null } | null>(null);
+  /** What Cut or Copy picked up, waiting for Paste. */
+  const [clip, setClip] = useState<{ cut: boolean; paths: string[] } | null>(null);
+  const cutPaths = useMemo(() => new Set(clip?.cut ? clip.paths : []), [clip]);
   const [filter, setFilter] = useState("");
   const [sortDir, setSortDir] = useState<SortDir>("asc");
 
@@ -324,6 +332,14 @@ export default function VaultSidebar({
   // it. `oldPath` may itself be a folder, so remap by exact match or prefix.
   const pathChanged = (oldPath: string, newPath: string | null) => {
     const affects = (p: string) => p === oldPath || p.startsWith(`${oldPath}/`);
+    // Cut or copied items follow a rename or move, and drop out when deleted.
+    setClip((c) => {
+      if (!c || !c.paths.some(affects)) return c;
+      const paths = c.paths.flatMap((p) =>
+        !affects(p) ? [p] : newPath ? [p === oldPath ? newPath : newPath + p.slice(oldPath.length)] : [],
+      );
+      return paths.length ? { ...c, paths } : null;
+    });
     setCollapsed((prev) => {
       if (![...prev].some(affects)) return prev;
       const next = new Set<string>();
@@ -539,6 +555,93 @@ export default function VaultSidebar({
     if (window.confirm(`Delete this ${what}?\n\n${node.name}`)) deleteMutation.mutate(node.path);
   }
 
+  // --- Right-click menu ---
+
+  const parentOf = (p: string) => p.slice(0, p.lastIndexOf("/"));
+  const nameOf = (p: string) => p.slice(p.lastIndexOf("/") + 1);
+  /** Where a menu action puts things: the folder itself, a note's folder, or the vault. */
+  const dirFor = (node: TreeNode | null) => (!node ? rootDir : node.kind === "dir" ? node.path : parentOf(node.path));
+
+  function startCreating(kind: "note" | "folder", dir: string) {
+    // Open the folder, so the name field shows inside it.
+    setCollapsed((prev) => {
+      if (!prev.has(dir)) return prev;
+      const next = new Set(prev);
+      next.delete(dir);
+      return next;
+    });
+    setCreating({ kind, dir });
+  }
+
+  async function paste(dir: string) {
+    if (!clip) return;
+    const failed: string[] = [];
+    for (const from of clip.paths) {
+      try {
+        if (clip.cut) {
+          if (parentOf(from) === dir) continue; // already there
+          if (dir === from || dir.startsWith(`${from}/`)) throw new Error("a folder can't go inside itself");
+          pathChanged(from, await moveOne(from, dir));
+        } else {
+          await copyPath(from, dir);
+        }
+      } catch (e) {
+        failed.push(`${nameOf(from)}: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+    // A cut is used up by its paste; a copy can be pasted again.
+    if (clip.cut) setClip(null);
+    setMulti(new Set());
+    await refreshTree();
+    if (failed.length) window.alert(`Some items couldn't be pasted:\n\n${failed.join("\n")}`);
+  }
+
+  async function duplicate(path: string) {
+    try {
+      await copyPath(path, parentOf(path));
+    } catch (e) {
+      window.alert(`Couldn't duplicate ${nameOf(path)}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    await refreshTree();
+  }
+
+  function menuItems(node: TreeNode | null, x: number, y: number): MenuItem[] {
+    const dir = dirFor(node);
+    // On a note that's part of a multi-selection, the menu acts on all of it.
+    const group = !node ? [] : selecting && multi.has(node.path) ? [...multi] : [node.path];
+    const many = group.length > 1;
+    const what = many ? ` ${group.length} Notes` : "";
+    const items: MenuItem[] = [
+      { label: "New Note", run: () => startCreating("note", dir) },
+      { label: "New Folder", run: () => startCreating("folder", dir) },
+      "separator",
+    ];
+    if (node) {
+      items.push(
+        { label: `Cut${what}`, run: () => setClip({ cut: true, paths: group }) },
+        { label: `Copy${what}`, run: () => setClip({ cut: false, paths: group }) },
+      );
+    }
+    items.push({
+      label: clip && clip.paths.length > 1 ? `Paste ${clip.paths.length} Items` : "Paste",
+      disabled: !clip,
+      run: () => void paste(dir),
+    });
+    if (node && !many) items.push({ label: "Duplicate", run: () => void duplicate(node.path) });
+    items.push("separator");
+    if (node && !many) items.push({ label: "Rename", run: () => setRenaming(node.path) });
+    if (node?.kind === "file") items.push({ label: "Labels…", run: () => setPicker({ paths: group, x, y }) });
+    items.push({ label: "Reveal in Finder", run: () => void revealInFinder(node ? node.path : rootDir) });
+    if (node) {
+      items.push("separator", {
+        label: `Delete${what}…`,
+        danger: true,
+        run: () => (many ? void deleteMany(group) : beginDelete(node)),
+      });
+    }
+    return items;
+  }
+
   // The command palette has no handle on this component's state, so it asks for
   // new notes/folders via window events.
   useEffect(() => {
@@ -653,6 +756,11 @@ export default function VaultSidebar({
           if (paths.length > 1) void moveMany(paths, rootDir);
           else if (paths[0]) doMove(paths[0], rootDir);
         }}
+        // Rows open their own menu; this one is for the space around them.
+        onContextMenu={(e) => {
+          e.preventDefault();
+          setMenu({ x: e.clientX, y: e.clientY, node: null });
+        }}
       >
         {creating && creating.dir === rootDir && (
           <NewItemInput
@@ -702,9 +810,24 @@ export default function VaultSidebar({
             onSubmitRename={(from, name) => renameMutation.mutate({ from, name })}
             onCancelRename={() => setRenaming(null)}
             onDelete={beginDelete}
+            onContextMenu={(node, x, y) => setMenu({ x, y, node })}
+            menuOn={menu?.node?.path ?? null}
+            cut={cutPaths}
+            creating={creating}
+            onSubmitCreate={(name) => creating && createMutation.mutate({ ...creating, name })}
+            onCancelCreate={() => setCreating(null)}
           />
         ))}
       </nav>
+
+      {menu && (
+        <ContextMenu
+          x={menu.x}
+          y={menu.y}
+          items={menuItems(menu.node, menu.x, menu.y)}
+          onDismiss={() => setMenu(null)}
+        />
+      )}
 
       {selecting && (
         <Strip>
@@ -869,6 +992,15 @@ interface RowProps {
   onToggleHidden: (path: string) => void;
   onSelectFile: (path: string, e: React.MouseEvent) => void;
   onMoveMany: (paths: string[], dir: string) => void;
+  onContextMenu: (node: TreeNode, x: number, y: number) => void;
+  /** The row whose right-click menu is open, outlined meanwhile. */
+  menuOn: string | null;
+  /** Rows picked up by Cut, drawn faded until pasted. */
+  cut: Set<string>;
+  /** A new note or folder being named; shown inside its folder. */
+  creating: Creating;
+  onSubmitCreate: (name: string) => void;
+  onCancelCreate: () => void;
 }
 
 const EMPTY_SET: Set<string> = new Set();
@@ -936,14 +1068,11 @@ function TreeRow(props: RowProps) {
             : undefined
         }
         onClick={(e) => (isDir ? props.onToggle(node.path) : props.onSelectFile(node.path, e))}
-        onContextMenu={
-          isDir
-            ? undefined
-            : (e) => {
-                e.preventDefault();
-                props.onEditLabels(node.path, e.clientX, e.clientY);
-              }
-        }
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          props.onContextMenu(node, e.clientX, e.clientY);
+        }}
         style={{ paddingLeft: pad }}
         className={`group nav-row flex items-center gap-1.5 py-1 pr-1.5 text-[13px] ${
           sel
@@ -955,8 +1084,10 @@ function TreeRow(props: RowProps) {
         } ${
           isDir && props.dragOver === node.path
             ? "bg-[var(--accent-soft)] ring-1 ring-inset ring-[var(--accent)]/50"
-            : ""
-        }`}
+            : props.menuOn === node.path
+              ? "ring-1 ring-inset ring-[var(--accent)]/50"
+              : ""
+        } ${props.cut.has(node.path) ? "opacity-50" : ""}`}
       >
         {isDir ? <Chevron open={isOpen} /> : <span className="w-3 shrink-0" />}
         {isDir ? <FolderIcon /> : <FileIcon />}
@@ -1017,6 +1148,11 @@ function TreeRow(props: RowProps) {
         </span>
       </div>
 
+      {isDir && isOpen && props.creating?.dir === node.path && (
+        <div style={{ paddingLeft: pad + 14 }} className="pr-2">
+          <NewItemInput kind={props.creating.kind} onCancel={props.onCancelCreate} onSubmit={props.onSubmitCreate} />
+        </div>
+      )}
       {isDir &&
         isOpen &&
         node.children?.map((child) => <TreeRow key={child.path} {...props} node={child} depth={depth + 1} />)}

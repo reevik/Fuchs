@@ -2,13 +2,12 @@ import {
   forwardRef,
   useEffect,
   useImperativeHandle,
-  useLayoutEffect,
   useRef,
   useState,
   type Dispatch,
   type SetStateAction,
 } from "react";
-import { createPortal } from "react-dom";
+import ContextMenu from "./ContextMenu";
 import CodeMirrorEditor, { type EditorHandle, type EditSpec } from "./CodeMirrorEditor";
 import type { AgentEdit } from "../lib/agentEdits";
 import InsertToolbar from "./InsertToolbar";
@@ -313,7 +312,7 @@ function TabStrip({
       <div className="h-9 min-w-[12px] flex-1 border-b border-black/10" data-tauri-drag-region />
 
       {menu && (
-        <TabMenu
+        <ContextMenu
           x={menu.x}
           y={menu.y}
           onDismiss={() => setMenu(null)}
@@ -325,86 +324,6 @@ function TabStrip({
         />
       )}
     </div>
-  );
-}
-
-// --- Tab context menu ---
-
-interface MenuItem {
-  label: string;
-  disabled?: boolean;
-  run: () => void;
-}
-
-/** Right-click menu for a tab. Rendered in a portal so the scrolling tab strip
- *  can't clip it, and nudged back inside the window near the right/bottom edge. */
-function TabMenu({
-  x,
-  y,
-  items,
-  onDismiss,
-}: {
-  x: number;
-  y: number;
-  items: MenuItem[];
-  onDismiss: () => void;
-}) {
-  const ref = useRef<HTMLDivElement>(null);
-  const [pos, setPos] = useState({ x, y });
-
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const { width, height } = el.getBoundingClientRect();
-    setPos({
-      x: Math.max(4, Math.min(x, window.innerWidth - width - 4)),
-      y: Math.max(4, Math.min(y, window.innerHeight - height - 4)),
-    });
-  }, [x, y]);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onDismiss();
-    };
-    window.addEventListener("keydown", onKey);
-    window.addEventListener("blur", onDismiss);
-    window.addEventListener("resize", onDismiss);
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      window.removeEventListener("blur", onDismiss);
-      window.removeEventListener("resize", onDismiss);
-    };
-  }, [onDismiss]);
-
-  return createPortal(
-    // Full-screen catcher: any click outside (either button) dismisses.
-    <div className="fixed inset-0 z-50" onMouseDown={onDismiss} onContextMenu={(e) => e.preventDefault()}>
-      <div
-        ref={ref}
-        style={{ left: pos.x, top: pos.y }}
-        onMouseDown={(e) => e.stopPropagation()}
-        className="content-pane fixed min-w-[160px] select-none overflow-hidden rounded-lg py-1 shadow-xl"
-      >
-        {items.map((item) => (
-          <button
-            key={item.label}
-            disabled={item.disabled}
-            onClick={() => {
-              onDismiss();
-              item.run();
-            }}
-            className={`flex w-full items-center px-3 py-1.5 text-left text-[13px] ${
-              item.disabled
-                ? "text-[var(--text-tertiary)]"
-                : "text-[var(--text-primary)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent-strong)]"
-            }`}
-          >
-            {item.label}
-          </button>
-        ))}
-      </div>
-    </div>,
-    document.body,
   );
 }
 
