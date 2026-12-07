@@ -473,7 +473,7 @@ pub async fn suggest_improvements(text: String, app: tauri::AppHandle, paw: Stat
     let emit = |acc: &str| {
         let _ = app.emit("ai:review-progress", acc.to_string());
     };
-    let reply = paw.complete(&chosen_model(&state), llm::SYSTEM_PROMPT, &llm::review_prompt(&text), Some(8192), emit).await?;
+    let reply = complete_json(&paw, &state, llm::SYSTEM_PROMPT, &llm::review_prompt(&text), 8192, emit).await?;
     llm::parse_review(&reply).map_err(|e| format!("{e:#}"))
 }
 
@@ -626,7 +626,7 @@ pub async fn rate_notes(paths: Vec<String>, paw: State<'_, Paw>, state: State<'_
     }
 
     if !to_ask.is_empty() {
-        let reply = complete(&paw, &state, llm::RATE_SYSTEM, &llm::rate_user_prompt(&to_ask), 4096).await?;
+        let reply = complete_json(&paw, &state, llm::RATE_SYSTEM, &llm::rate_user_prompt(&to_ask), 4096, |_| {}).await?;
         let ratings = llm::parse_ratings(&reply).map_err(|e| format!("{e:#}"))?;
         for r in ratings {
             let Some((path, sig)) = pending.get(r.id.wrapping_sub(1)) else { continue };
@@ -645,6 +645,30 @@ pub async fn rate_notes(paths: Vec<String>, paw: State<'_, Paw>, state: State<'_
 /// One prompt through Paw, as plain text.
 async fn complete(paw: &Paw, state: &State<'_, AppState>, system: &str, user: &str, max_tokens: u32) -> Result<String, String> {
     paw.complete(&chosen_model(state), system, user, Some(max_tokens), |_| {}).await
+}
+
+/// One prompt whose answer must be a JSON object. Models now and then answer
+/// in prose instead, or not at all; asking once more with a reminder usually
+/// gets the JSON.
+async fn complete_json(
+    paw: &Paw,
+    state: &State<'_, AppState>,
+    system: &str,
+    user: &str,
+    max_tokens: u32,
+    on_text: impl Fn(&str),
+) -> Result<String, String> {
+    let model = chosen_model(state);
+    let reply = paw.complete(&model, system, user, Some(max_tokens), &on_text).await?;
+    if llm::find_json_object(&reply).is_some() {
+        return Ok(reply);
+    }
+    let again = format!("{user}{}", llm::JSON_REMINDER);
+    let reply = paw.complete(&model, system, &again, Some(max_tokens), &on_text).await?;
+    match llm::find_json_object(&reply) {
+        Some(_) => Ok(reply),
+        None => Err(llm::not_json(&reply)),
+    }
 }
 
 // --- Reorganize the vault ------------------------------------------------------

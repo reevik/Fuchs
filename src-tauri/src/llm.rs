@@ -128,8 +128,7 @@ fn build_review(raw: Value) -> Review {
 
 /// Reads the reviewer's reply.
 pub fn parse_review(reply: &str) -> Result<Review> {
-    let json = extract_json_object(reply).context("no JSON object in the AI's reply")?;
-    let raw: Value = serde_json::from_str(json).context("parsing the review")?;
+    let raw = find_json_object(reply).with_context(|| not_json(reply))?;
     Ok(build_review(raw))
 }
 
@@ -148,10 +147,31 @@ pub fn rephrase_prompt(text: &str) -> String {
     format!("Text to rephrase:\n\n{snippet}")
 }
 
-fn extract_json_object(s: &str) -> Option<&str> {
-    let start = s.find('{')?;
-    let end = s.rfind('}')?;
-    (end > start).then(|| &s[start..=end])
+/// The first JSON object in a model's reply, wherever it is: bare, in a code
+/// fence, or with prose around it (which may hold braces of its own).
+pub fn find_json_object(s: &str) -> Option<Value> {
+    s.match_indices('{').take(64).find_map(|(i, _)| {
+        match serde_json::Deserializer::from_str(&s[i..]).into_iter::<Value>().next() {
+            Some(Ok(v @ Value::Object(_))) => Some(v),
+            _ => None,
+        }
+    })
+}
+
+/// Added to the prompt when the first answer had no JSON in it.
+pub const JSON_REMINDER: &str = "\n\nReply with the JSON object only, exactly as specified: no prose before or after it.";
+
+/// What the author is told when the model's answer had no JSON in it.
+pub fn not_json(reply: &str) -> String {
+    let reply = reply.trim();
+    if reply.is_empty() {
+        return "The model sent back an empty answer. Try again, or pick another model in Settings › AI.".to_string();
+    }
+    let mut start: String = reply.chars().take(160).collect();
+    if start.len() < reply.len() {
+        start.push('…');
+    }
+    format!("The model answered in prose instead of the expected format: “{start}” Try again, or pick another model in Settings › AI.")
 }
 
 // --- Editorial chat --------------------------------------------------------
@@ -235,8 +255,7 @@ pub fn rate_user_prompt(notes: &[(usize, String, usize, String)]) -> String {
 /// Parses the rater's JSON. Unknown verdicts become "unfinished", the safe
 /// middle: never let a garbled reply mark a note for deletion.
 pub fn parse_ratings(reply: &str) -> Result<Vec<Rating>> {
-    let json = extract_json_object(reply).context("no JSON object in the rating reply")?;
-    let raw: Value = serde_json::from_str(json).context("parsing ratings JSON")?;
+    let raw = find_json_object(reply).with_context(|| not_json(reply))?;
     let items = raw.get("ratings").and_then(Value::as_array).context("no ratings array")?;
     Ok(items
         .iter()
@@ -271,3 +290,36 @@ pub const TRANSLATE_PROMPT: &str = "You translate text in a Markdown note. Trans
 Keep the Markdown exactly as it is: headings, lists, emphasis, tables and line breaks stay where they are. Translate link text but never the URL. Leave code blocks, inline code, URLs, file names and people's names untranslated. If part of the text is already in the target language, keep that part as it is.
 
 Respond with ONLY the translated text — no preamble, quotes, code fences or notes about the translation.";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_the_object_however_it_is_wrapped() {
+        let bare = r#"{"summary":"ok","suggestions":[]}"#;
+        assert_eq!(find_json_object(bare).unwrap()["summary"], "ok");
+        let fenced = format!("Here you go:\n```json\n{bare}\n```\nHope that helps {{smile}}.");
+        assert_eq!(find_json_object(&fenced).unwrap()["summary"], "ok");
+        // Braces in the prose before it are skipped.
+        let braced = format!("Using {{these}} rules: {bare}");
+        assert_eq!(find_json_object(&braced).unwrap()["summary"], "ok");
+    }
+
+    #[test]
+    fn prose_and_empty_answers_say_what_happened() {
+        assert!(find_json_object("I can't review this document.").is_none());
+        let e = parse_review("I can't review this document.").err().unwrap().to_string();
+        assert!(e.contains("answered in prose") && e.contains("I can't review"), "{e}");
+        let e = parse_review("  \n").err().unwrap().to_string();
+        assert!(e.contains("empty answer"), "{e}");
+        assert!(not_json(&"x".repeat(500)).contains('…'));
+    }
+
+    #[test]
+    fn reviews_parse_from_a_fenced_reply() {
+        let r = parse_review("```json\n{\"quality\":{\"score\":70,\"verdict\":\"Fine\"},\"summary\":\"s\",\"suggestions\":[{\"title\":\"t\",\"original\":\"a\",\"replacement\":\"b\"}]}\n```").unwrap();
+        assert_eq!(r.quality.unwrap().score, 70);
+        assert_eq!(r.suggestions.len(), 1);
+    }
+}
