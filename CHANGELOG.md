@@ -4,6 +4,22 @@ All notable changes to Fuchs (called Reevik until 1.8.0) are recorded here. The 
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.3] — 2026-12-07
+
+### Added
+
+- **Right-click menu in the vault sidebar.** Right-click a note, a folder or the
+  empty space around them for New Note and New Folder (created in that folder),
+  Cut, Copy, Paste, Duplicate, Rename, Labels, Reveal in Finder and Delete. Cut
+  and Copy take the whole selection when the note you click is part of one, and
+  cut items show faded until you paste them. Copies never overwrite anything: a
+  taken name becomes "Name copy", then "Name copy 2", as in Finder.
+
+### Fixed
+
+- The tab strip's right-click menu has a solid background, so it stays legible at
+  any window opacity.
+
 ## [2.0.2] — 2026-12-07
 
 ### Fixed
