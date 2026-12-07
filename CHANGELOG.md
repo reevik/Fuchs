@@ -4,6 +4,17 @@ All notable changes to Fuchs (called Reevik until 1.8.0) are recorded here. The 
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.1] — 2026-12-07
+
+### Fixed
+
+- **Analyze no longer fails with "no JSON object in the AI's reply".** When the
+  model answers in prose instead of a review, Fuchs asks it once more; if it
+  still doesn't, the panel says what the model did — an empty answer, or the
+  start of its prose — and suggests trying again or picking another model in
+  Settings › AI. Tame vault, which rates every note, gets the same second try.
+- A review with braces in the text around it is read correctly.
+
 ## [2.0.0] — 2026-12-04
 
 Reevik is now **Fuchs**, and its AI features run in
