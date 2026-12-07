@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/reevik/Fuchs/releases/tag/v2.0.1"><img src="https://img.shields.io/badge/GET%202.0.1-%23000000.svg?style=for-the-badge&logo=apple&logoColor=white" alt="version"></a>
+  <a href="https://github.com/reevik/Fuchs/releases/tag/v2.0.2"><img src="https://img.shields.io/badge/GET%202.0.2-%23000000.svg?style=for-the-badge&logo=apple&logoColor=white" alt="version"></a>
   <img src="https://img.shields.io/badge/apache%202.0-%23C71A36.svg?style=for-the-badge&logo=apachemaven&logoColor=white" alt="platform">
 </p>
 

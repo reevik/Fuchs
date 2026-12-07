@@ -4,6 +4,17 @@ All notable changes to Fuchs (called Reevik until 1.8.0) are recorded here. The 
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.2] — 2026-12-07
+
+### Fixed
+
+- **Analyze shows the score and suggestions again with models that lose the
+  instructions**, such as Opus through GitHub Copilot. These sometimes answered
+  with a summary in a format of their own, and the panel showed only that one
+  italic sentence. Fuchs now accepts only a real review; anything else gets a
+  second ask with the instructions spelled out, and if that fails too the panel
+  says so. Tame vault checks its ratings the same way.
+
 ## [2.0.1] — 2026-12-07
 
 ### Fixed
