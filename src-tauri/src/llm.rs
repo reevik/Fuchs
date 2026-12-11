@@ -140,12 +140,32 @@ pub fn review_prompt(text: &str) -> String {
 
 // --- Rephrase ------------------------------------------------------------------
 
-pub const REPHRASE_PROMPT: &str = "You are a writing editor. Rephrase the text the user provides to improve clarity, flow, and concision while preserving its meaning, tone, and any Markdown formatting. Return ONLY the rephrased text — no preamble, quotes, or explanation.";
+pub const REPHRASE_PROMPT: &str = "You are a writing editor. Rephrase the text the user provides to improve clarity, flow, and concision while preserving its meaning, tone, and any Markdown formatting. Do not comment on the text or the changes.";
 
-pub fn rephrase_prompt(text: &str) -> String {
-    let snippet: String = text.chars().take(MAX_TEXT_CHARS).collect();
-    format!("Text to rephrase:\n\n{snippet}")
+// --- Rewriting a selection -------------------------------------------------------
+
+/// How every rewrite of a selection (rephrase, accents, translation) is asked
+/// for. The instructions travel in the message as well as the system prompt —
+/// some providers give the latter little weight — and the answer comes between
+/// tags, so whatever a model says around it never lands in the note.
+pub fn rewrite_prompt(instructions: &str, preface: &str, text: &str) -> String {
+    format!(
+        "{instructions}\n\n{preface}The text is between <text> and </text>. Reply with the result between <result> and </result>, \
+         with nothing inside them but the result: no preamble, quotes, code fences, notes or opinions.\n\n<text>\n{text}\n</text>"
+    )
 }
+
+/// The result from a rewrite's reply, or None when the model didn't put one
+/// between the tags (it answered with something else instead).
+pub fn rewrite_result(reply: &str) -> Option<String> {
+    let start = reply.find("<result>")? + "<result>".len();
+    let end = reply.rfind("</result>")?;
+    let body = reply.get(start..end)?.trim_matches(|c| c == '\n' || c == '\r');
+    (!body.trim().is_empty()).then(|| body.to_string())
+}
+
+/// What the author is told when a rewrite came back without its result.
+pub const REWRITE_FAILED: &str = "The model didn't answer with just the rewritten text, so the selection was left as it was. Try again, or pick another model in Settings › AI.";
 
 /// The first JSON object in a model's reply that `accept`s, wherever it is:
 /// bare, in a code fence, or with prose around it (which may hold braces, or
@@ -297,7 +317,7 @@ pub const DIACRITICS_PROMPT: &str = "You restore missing diacritics. The text be
 
 Change nothing else. Not spelling, wording, word order, punctuation, capitalisation, spacing, line breaks or Markdown. Do not translate. Leave words that need no marks, English words, code, URLs and file names as they are. If the text already has its diacritics, return it unchanged.
 
-Respond with ONLY the resulting text — no preamble, quotes, code fences or explanation.";
+Do not comment on the text or the changes.";
 
 // --- Translation ---------------------------------------------------------------
 
@@ -305,7 +325,7 @@ pub const TRANSLATE_PROMPT: &str = "You translate text in a Markdown note. Trans
 
 Keep the Markdown exactly as it is: headings, lists, emphasis, tables and line breaks stay where they are. Translate link text but never the URL. Leave code blocks, inline code, URLs, file names and people's names untranslated. If part of the text is already in the target language, keep that part as it is.
 
-Respond with ONLY the translated text — no preamble, quotes, code fences or notes about the translation.";
+Do not comment on the text or the translation.";
 
 #[cfg(test)]
 mod tests {
@@ -353,5 +373,25 @@ mod tests {
     fn the_retry_carries_the_instructions() {
         let p = retry_prompt(SYSTEM_PROMPT, &review_prompt("# Note"));
         assert!(p.starts_with("Review this Markdown document:") && p.contains(SYSTEM_PROMPT));
+    }
+
+    #[test]
+    fn rewrites_take_only_what_is_between_the_tags() {
+        let reply = "Sure! Here's a clearer version:\n<result>\nThe cat sat.\n\nIt purred.\n</result>\nI tightened the wording.";
+        assert_eq!(rewrite_result(reply).unwrap(), "The cat sat.\n\nIt purred.");
+        // The model's own opinion, with no result, changes nothing.
+        assert_eq!(rewrite_result("This text is already clear; I'd keep it."), None);
+        assert_eq!(rewrite_result("<result>\n</result>"), None);
+        assert_eq!(rewrite_result("</result> oops <result>"), None);
+        // Leading spaces of the text itself are kept (indented lists, code).
+        assert_eq!(rewrite_result("<result>  - item</result>").unwrap(), "  - item");
+    }
+
+    #[test]
+    fn the_rewrite_prompt_carries_instructions_and_text() {
+        let p = rewrite_prompt(REPHRASE_PROMPT, "", "Some text.");
+        assert!(p.starts_with(REPHRASE_PROMPT));
+        assert!(p.contains("<text>\nSome text.\n</text>") && p.contains("<result>"));
+        assert!(rewrite_prompt(TRANSLATE_PROMPT, "Target language: German\n\n", "x").contains("Target language: German"));
     }
 }

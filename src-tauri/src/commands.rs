@@ -469,8 +469,11 @@ pub async fn set_model(model: String, paw: State<'_, Paw>, state: State<'_, AppS
 /// Rephrases a selected span of text.
 #[tauri::command]
 pub async fn rephrase(text: String, paw: State<'_, Paw>, state: State<'_, AppState>) -> Result<String, String> {
-    let reply = paw.complete(&chosen_model(&state), llm::REPHRASE_PROMPT, &llm::rephrase_prompt(&text), Some(4096), |_| {}).await?;
-    Ok(reply.trim().to_string())
+    // Truncating would silently drop the end of the selection, so refuse instead.
+    if text.chars().count() > llm::MAX_TEXT_CHARS {
+        return Err("The selection is too long — rephrase a section at a time.".to_string());
+    }
+    complete_rewrite(&paw, &state, llm::REPHRASE_PROMPT, "", &text, 8192).await
 }
 
 /// Reference search needs live web search, which Paw doesn't offer yet.
@@ -659,6 +662,28 @@ async fn complete(paw: &Paw, state: &State<'_, AppState>, system: &str, user: &s
     paw.complete(&chosen_model(state), system, user, Some(max_tokens), |_| {}).await
 }
 
+/// A rewrite of the author's selection: only the result between the reply's
+/// tags goes back, so a model's preamble or opinion never replaces their text.
+/// A reply without one is asked again once; after that the selection stays.
+async fn complete_rewrite(
+    paw: &Paw,
+    state: &State<'_, AppState>,
+    instructions: &str,
+    preface: &str,
+    text: &str,
+    max_tokens: u32,
+) -> Result<String, String> {
+    let model = chosen_model(state);
+    let prompt = llm::rewrite_prompt(instructions, preface, text);
+    for _ in 0..2 {
+        let reply = paw.complete(&model, instructions, &prompt, Some(max_tokens), |_| {}).await?;
+        if let Some(result) = llm::rewrite_result(&reply) {
+            return Ok(result);
+        }
+    }
+    Err(llm::REWRITE_FAILED.to_string())
+}
+
 /// One prompt whose answer must be a JSON object that `accept`s. Models now
 /// and then answer in prose, or in JSON of their own making; asking once more,
 /// with the instructions in the message itself, usually gets the right shape.
@@ -823,7 +848,7 @@ pub async fn restore_diacritics(text: String, paw: State<'_, Paw>, state: State<
     if text.chars().count() > 40_000 {
         return Err("The selection is too long — restore accents a section at a time.".to_string());
     }
-    complete(&paw, &state, llm::DIACRITICS_PROMPT, &format!("Text:\n{text}"), 16_000).await
+    complete_rewrite(&paw, &state, llm::DIACRITICS_PROMPT, "", &text, 16_000).await
 }
 
 /// Translates a selection into `language` (⌘⇧T).
@@ -836,7 +861,7 @@ pub async fn translate(text: String, language: String, paw: State<'_, Paw>, stat
     if text.chars().count() > 40_000 {
         return Err("The selection is too long — translate a section at a time.".to_string());
     }
-    complete(&paw, &state, llm::TRANSLATE_PROMPT, &format!("Target language: {language}\n\nText:\n{text}"), 16_000).await
+    complete_rewrite(&paw, &state, llm::TRANSLATE_PROMPT, &format!("Target language: {language}\n\n"), &text, 16_000).await
 }
 
 // --- Hidden notes -------------------------------------------------------------------

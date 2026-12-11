@@ -192,6 +192,7 @@ function failureLabel(e: unknown): string {
   if (problem === "outdated") return "Paw needs an update";
   if (problem === "no-model") return "No model in Paw";
   if (text.startsWith("The selection is too long")) return "Selection too long";
+  if (text.startsWith("The model didn't answer with just")) return "No clean answer — nothing changed";
   return "AI request failed";
 }
 
