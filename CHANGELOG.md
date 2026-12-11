@@ -4,6 +4,18 @@ All notable changes to Fuchs (called Reevik until 1.8.0) are recorded here. The 
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.5] — 2026-12-11
+
+### Fixed
+
+- **Rephrase, Restore Accents and Translate replace the selection with the
+  rewritten text only.** Some models added their own comments or opinions, which
+  ended up in the note. Fuchs now takes just the result; if a model doesn't give
+  one, even when asked a second time, the selection stays as it was and the editor
+  says so.
+- Rephrasing a very long selection is refused instead of silently cutting off its
+  end.
+
 ## [2.0.4] — 2026-12-07
 
 ### Fixed
