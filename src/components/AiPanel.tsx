@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import PawHint, { problemOf } from "./PawHint";
+import AiHint, { problemOf } from "./AiHint";
 import EditorialChat from "./EditorialChat";
+import NotesPanel from "./NotesPanel";
+import { FOCUS_COMMENT_EVENT, NEW_COMMENT_EVENT } from "../lib/comments";
 import { InlineMarkdown } from "./Markdown";
 import Segmented from "./Segmented";
-import { findReferences, openExternal, pawProblem, pawStatus, suggestImprovements } from "../lib/api";
+import { aiProblem, aiStatus, findReferences, openExternal, openSettings, suggestImprovements } from "../lib/api";
 import { parsePartialJson } from "../lib/partialJson";
 import type { Quality, Reference, ReferenceResult, Review, Suggestion } from "../lib/types";
 import type { AgentEdit, EditOutcome } from "../lib/agentEdits";
@@ -27,12 +29,13 @@ interface Props {
  * search. ⌘⇧E / ⌘⇧A / ⌘⇧F switch between them. Nothing here runs on its own:
  * every AI call is started by the author.
  */
-type Mode = "chat" | "analyze" | "references";
+type Mode = "chat" | "analyze" | "references" | "notes";
 
 const TABS: { id: Mode; label: string; hint: string }[] = [
   { id: "chat", label: "Editorial", hint: "\u2318\u21e7E" },
   { id: "analyze", label: "Analyze", hint: "\u2318\u21e7A" },
   { id: "references", label: "References", hint: "\u2318\u21e7F" },
+  { id: "notes", label: "Notes", hint: "\u2318\u2325M" },
 ];
 
 export default function AiPanel({ width, path, content, onApply, onApplyEdits, onInsertText }: Props) {
@@ -44,7 +47,7 @@ export default function AiPanel({ width, path, content, onApply, onApplyEdits, o
   /** What the agent is doing right now, e.g. `Searching: transformer scaling laws`. */
   const [activity, setActivity] = useState("");
 
-  const { data: paw } = useQuery({ queryKey: ["paw-status"], queryFn: () => pawStatus() });
+  const { data: ai } = useQuery({ queryKey: ["ai-status"], queryFn: aiStatus });
 
   const review = useMutation<Review, Error, string>({
     mutationFn: (text: string) => suggestImprovements(text),
@@ -57,18 +60,18 @@ export default function AiPanel({ width, path, content, onApply, onApplyEdits, o
   const contentRef = useRef(content);
   contentRef.current = content;
 
-  // Nothing runs until Paw does (and has a model).
-  const problem = problemOf(paw?.status);
+  // Nothing runs until a provider is set up.
+  const problem = problemOf(ai?.status);
   const noBackend = !!problem;
-  // Paw has no web search to ground citations in, so References stays off
-  // rather than listing sources from memory.
-  const refsUnsupported = true;
+  // Without the provider's own web search to ground citations in, References
+  // stays off rather than listing sources from memory.
+  const refsUnsupported = ai?.status === "ready" && !ai.webSearch;
 
-  // A run that fails because of Paw means the badge and notice are stale:
-  // re-ask so the whole panel reflects it, not just this one error.
+  // A run that fails for want of a provider means the badge and notice are
+  // stale: re-ask so the whole panel reflects it, not just this one error.
   const qc = useQueryClient();
   useEffect(() => {
-    if (pawProblem(review.error)) qc.invalidateQueries({ queryKey: ["paw-status"] });
+    if (aiProblem(review.error)) qc.invalidateQueries({ queryKey: ["ai-status"] });
   }, [review.error, qc]);
   const hasText = !!path && content.trim().length > 0 && !noBackend;
   const canReview = hasText && !review.isPending;
@@ -143,6 +146,9 @@ export default function AiPanel({ width, path, content, onApply, onApplyEdits, o
       if (canSearch) refs.mutate(contentRef.current);
     };
     const openChat = () => setMode("chat");
+    const openNotes = () => setMode("notes");
+    window.addEventListener(NEW_COMMENT_EVENT, openNotes);
+    window.addEventListener(FOCUS_COMMENT_EVENT, openNotes);
     window.addEventListener("reevik:ai-suggest", runReview);
     window.addEventListener("reevik:ai-references", runRefs);
     window.addEventListener("reevik:ai-chat", openChat);
@@ -150,6 +156,8 @@ export default function AiPanel({ width, path, content, onApply, onApplyEdits, o
       window.removeEventListener("reevik:ai-suggest", runReview);
       window.removeEventListener("reevik:ai-references", runRefs);
       window.removeEventListener("reevik:ai-chat", openChat);
+      window.removeEventListener(NEW_COMMENT_EVENT, openNotes);
+      window.removeEventListener(FOCUS_COMMENT_EVENT, openNotes);
     };
   }, [canReview, canSearch, review, refs]);
 
@@ -182,10 +190,10 @@ export default function AiPanel({ width, path, content, onApply, onApplyEdits, o
         <h2 className="flex-1 text-[13px] font-semibold text-[var(--text-primary)]" data-tauri-drag-region>
           {TABS.find((t) => t.id === mode)?.label}
         </h2>
-        <BackendBadge status={paw?.status} model={paw?.using ?? null} />
+        <BackendBadge status={ai?.status} model={ai?.model ?? null} label={ai?.label ?? null} />
       </header>
 
-      {/* One dock, three panels. Each is also a keyboard shortcut away. */}
+      {/* One dock, four panels. Each is also a keyboard shortcut away. */}
       <Segmented
         className="mx-3 mb-2 shrink-0"
         options={TABS.map((t) => ({ id: t.id, label: t.label, title: `${t.label} (${t.hint})` }))}
@@ -197,7 +205,7 @@ export default function AiPanel({ width, path, content, onApply, onApplyEdits, o
       <div className="panel-text flex min-h-0 flex-1 flex-col">
       {mode === "chat" ? (
         <>
-          {problem && <PawHint problem={problem} className="mx-4 mb-3" />}
+          {problem && <AiHint problem={problem} className="mx-4 mb-3" />}
           <EditorialChat
             path={path}
             content={content}
@@ -206,9 +214,11 @@ export default function AiPanel({ width, path, content, onApply, onApplyEdits, o
             onInsertText={onInsertText}
           />
         </>
+      ) : mode === "notes" ? (
+        <NotesPanel path={path} content={content} noBackend={noBackend} onApply={onApply} onApplyEdits={onApplyEdits} />
       ) : (
       <div className="min-h-0 flex-1 overflow-auto px-4 pb-4">
-        {problem && <PawHint problem={problem} className="mb-3" />}
+        {problem && <AiHint problem={problem} className="mb-3" />}
         {!path && !noBackend && (
           <p className="text-[12px] text-[var(--text-tertiary)]">Open a note to get started.</p>
         )}
@@ -232,7 +242,7 @@ export default function AiPanel({ width, path, content, onApply, onApplyEdits, o
 
         {mode === "analyze" ? (
           <>
-            {review.isError && !(problem && pawProblem(review.error)) && <ErrorNote error={review.error} />}
+            {review.isError && !(problem && aiProblem(review.error)) && <ErrorNote error={review.error} />}
 
             {shown && (
               <div className="rise flex flex-col gap-3">
@@ -327,6 +337,7 @@ export default function AiPanel({ width, path, content, onApply, onApplyEdits, o
             hasNote={!!path}
             busy={busy}
             unsupported={refsUnsupported}
+            providerLabel={ai?.label ?? null}
             onInsertText={onInsertText}
           />
         )}
@@ -345,6 +356,7 @@ function ReferencesView({
   hasNote,
   busy,
   unsupported,
+  providerLabel,
   onInsertText,
 }: {
   refs: ReturnType<typeof useMutation<ReferenceResult, Error, string>>;
@@ -353,8 +365,9 @@ function ReferencesView({
   canSearch: boolean;
   hasNote: boolean;
   busy: boolean;
-  /** Reference search can't run: Paw has no web search. */
+  /** Reference search can't run: the provider has no web search. */
   unsupported: boolean;
+  providerLabel: string | null;
   onInsertText: (markdown: string) => void;
 }) {
   const [addedAll, setAddedAll] = useState(false);
@@ -452,8 +465,11 @@ function ReferencesView({
 
       {unsupported && !data && !busy && (
         <p className="mb-3 rounded-lg border border-black/10 bg-black/[0.04] p-2.5 text-[11px] leading-relaxed text-[var(--text-secondary)]">
-          Reference search needs live web search so every citation comes from a real result. Paw can't search the
-          web yet, so it's off for now.
+          Reference search needs live web search so every citation comes from a real result.{" "}
+          {providerLabel ?? "This provider"} can't search the web; Claude, ChatGPT, OpenAI and OpenRouter can.{" "}
+          <button onClick={() => openSettings("ai")} className="text-[var(--accent-strong)] hover:underline">
+            Change the provider
+          </button>
         </p>
       )}
 
@@ -586,38 +602,29 @@ function errorText(error: unknown): string {
 
 function ErrorNote({ error }: { error: unknown }) {
   const text = errorText(error).trim();
-  const problem = pawProblem(text);
-  if (problem) return <PawHint problem={problem} className="mb-3" />;
+  const problem = aiProblem(text);
+  if (problem) return <AiHint problem={problem} className="mb-3" />;
   return (
     <p className="mb-3 rounded-lg border border-red-500/30 bg-red-500/10 p-2.5 text-[11px] leading-relaxed text-red-700">
-      {text || "The request failed without an explanation. Try again, or look at the model in Paw."}
+      {text || "The request failed without an explanation. Try again, or pick another model in Settings › AI."}
     </p>
   );
 }
 
-/** The model answering, or what's stopping the AI. */
-function BackendBadge({ status, model }: { status?: string; model: string | null }) {
+/** The model answering, or that no provider is set up; opens Settings › AI. */
+function BackendBadge({ status, model, label }: { status?: string; model: string | null; label: string | null }) {
   if (!status) return null;
   const ready = status === "ready" && model;
-  const label = ready
-    ? model.slice(model.indexOf("/") + 1)
-    : status === "outdated"
-      ? "Update Paw"
-      : status === "no-model"
-        ? "No model"
-        : "Paw offline";
-  const tone = ready
-    ? "bg-green-400/15 text-green-700"
-    : status === "missing"
-      ? "bg-black/10 text-[var(--text-tertiary)]"
-      : "bg-yellow-400/20 text-yellow-800";
   return (
-    <span
-      title={ready ? `${model}, through Paw` : undefined}
-      className={`max-w-[9rem] truncate rounded-md px-2 py-0.5 text-[10px] font-medium ${tone}`}
+    <button
+      onClick={() => openSettings("ai")}
+      title={ready ? `${model}, through ${label ?? "the built-in agent"} — change in Settings › AI` : "Set up an AI provider"}
+      className={`max-w-[9rem] truncate rounded-md px-2 py-0.5 text-[10px] font-medium ${
+        ready ? "bg-green-400/15 text-green-700" : "bg-yellow-400/20 text-yellow-800"
+      }`}
     >
-      {label}
-    </span>
+      {ready ? model : "Set up AI"}
+    </button>
   );
 }
 

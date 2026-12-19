@@ -1,10 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import Markdown from "./Markdown";
-import PawHint from "./PawHint";
+import AiHint from "./AiHint";
 import Spinner from "./Spinner";
 import { preview, splitReply, type AgentEdit, type EditOutcome } from "../lib/agentEdits";
-import { chat, chatThread, clearChat, pawProblem, saveChatThread } from "../lib/api";
+import { aiProblem, chat, chatThread, clearChat, saveChatThread } from "../lib/api";
 import type { ChatMessage } from "../lib/types";
 
 interface Props {
@@ -18,8 +18,8 @@ interface Props {
   onInsertText: (markdown: string) => void;
 }
 
-/** Keep a note's shown thread from growing without limit. Paw keeps (and
- *  compacts) the conversation the agent sees on its own. */
+/** Keep a note's thread from growing without limit. The agent is given the
+ *  recent end of it as the conversation so far. */
 const KEEP_MESSAGES = 200;
 
 /** Threads read this run, by note: switching back to a note needs no reload,
@@ -46,6 +46,8 @@ export default function EditorialChat({ path, content, noBackend, onApplyEdits, 
   const [pendingNote, setPendingNote] = useState<string | null>(null);
   /** The reply as it streams in, before it becomes a settled message. */
   const [streaming, setStreaming] = useState("");
+  /** What the agent is doing while it works, e.g. "Reading notes". */
+  const [status, setStatus] = useState("");
   const [error, setError] = useState<{ note: string; text: string } | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
   const [copied, setCopied] = useState<number | null>(null);
@@ -106,8 +108,12 @@ export default function EditorialChat({ path, content, noBackend, onApplyEdits, 
     const un = listen<{ note: string; text: string }>("ai:chat-progress", (e) => {
       if (e.payload.note === pendingRef.current) setStreaming(e.payload.text);
     });
+    const unStatus = listen<{ note: string; status: string }>("ai:chat-status", (e) => {
+      if (e.payload.note === pendingRef.current) setStatus(e.payload.status);
+    });
     return () => {
       un.then((off) => off());
+      unStatus.then((off) => off());
     };
   }, []);
 
@@ -138,13 +144,16 @@ export default function EditorialChat({ path, content, noBackend, onApplyEdits, 
     const last = thread[thread.length - 1];
     const context = last?.role === "assistant" && last.edit ? outcomeNote(last.edit) : undefined;
 
+    // The conversation so far, without this turn: the note goes along with it.
+    const history = thread.map((m) => ({ role: m.role, content: m.content }));
     update(notePath, (prev) => [...prev, { role: "user", content: text }]);
     setInput("");
     setError(null);
     setStreaming("");
+    setStatus("");
     setPendingNote(notePath);
     try {
-      const reply = await chat(notePath, noteText, text, context);
+      const reply = await chat(notePath, noteText, text, history, context);
       const { text: said, edits } = splitReply(reply);
       let edit: EditOutcome | undefined;
       if (edits.length > 0) edit = onApplyEdits(notePath, edits);
@@ -155,6 +164,7 @@ export default function EditorialChat({ path, content, noBackend, onApplyEdits, 
     } finally {
       setPendingNote(null);
       setStreaming("");
+      setStatus("");
     }
   }
 
@@ -180,7 +190,7 @@ export default function EditorialChat({ path, content, noBackend, onApplyEdits, 
 
   const empty = messages.length === 0 && !pendingHere;
   const shownError = error && error.note === path ? error.text : null;
-  const problem = pawProblem(shownError);
+  const problem = aiProblem(shownError);
   const liveReply = splitReply(streaming);
 
   return (
@@ -237,12 +247,14 @@ export default function EditorialChat({ path, content, noBackend, onApplyEdits, 
                     <p className="mt-1.5 flex items-center gap-1.5 text-[11px] text-[var(--accent-strong)]">
                       <PencilIcon /> Editing the note…
                     </p>
+                  ) : status ? (
+                    <p className="mt-1.5 text-[11px] text-[var(--text-tertiary)]">{status}…</p>
                   ) : (
                     <span className="mt-0.5 inline-block h-3 w-[2px] animate-pulse bg-[var(--accent)]" />
                   )}
                 </>
               ) : (
-                <p className="text-[11.5px] text-[var(--text-tertiary)]">Thinking…</p>
+                <p className="text-[11.5px] text-[var(--text-tertiary)]">{status ? `${status}…` : "Thinking…"}</p>
               )}
             </div>
           )}
@@ -250,7 +262,7 @@ export default function EditorialChat({ path, content, noBackend, onApplyEdits, 
           {shownError &&
             (problem ? (
               // Once the panel re-checks, its own notice takes over above.
-              !noBackend && <PawHint problem={problem} />
+              !noBackend && <AiHint problem={problem} />
             ) : (
               <p className="rounded-lg border border-red-500/30 bg-red-500/10 p-2.5 text-[11px] leading-relaxed text-red-700">
                 {shownError}
@@ -294,7 +306,7 @@ export default function EditorialChat({ path, content, noBackend, onApplyEdits, 
             disabled={noBackend || !path}
             placeholder={
               noBackend
-                ? "Paw isn't available"
+                ? "Set up an AI provider in Settings › AI"
                 : !path
                   ? "Open a note to chat about it"
                   : pendingNote && !pendingHere

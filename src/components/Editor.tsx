@@ -44,6 +44,7 @@ export interface EditorApi {
   rephrase(): void;
   restoreDiacritics(): void;
   translate(): void;
+  addNote(): void;
 }
 
 const Editor = forwardRef<EditorApi, Props>(function Editor(
@@ -78,6 +79,7 @@ const Editor = forwardRef<EditorApi, Props>(function Editor(
         return true;
       },
       rephrase: () => editorRef.current?.rephrase(),
+      addNote: () => editorRef.current?.addNote(),
       restoreDiacritics: () => editorRef.current?.restoreDiacritics(),
       translate: () => editorRef.current?.translate(),
     }),

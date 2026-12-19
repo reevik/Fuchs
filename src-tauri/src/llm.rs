@@ -1,16 +1,8 @@
 //! What Fuchs asks the AI, and how it reads the answers. The asking itself
-//! goes through Paw (see `paw.rs`).
+//! is the built-in agent's (see `ai.rs`).
 
 use anyhow::{Context, Result};
 use serde_json::Value;
-
-/// The AI choice made in Settings: a Paw model as `provider/model`; empty
-/// means Paw's own default.
-#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
-#[serde(default)]
-pub struct AiSettings {
-    pub model: String,
-}
 
 /// How much of a note goes to the model.
 pub const MAX_TEXT_CHARS: usize = 40_000;
@@ -216,13 +208,17 @@ pub const CHAT_PROMPT: &str = "You are an editorial collaborator working inside 
 
 Be direct and concrete. Answer in Markdown prose. Keep replies short — a few sentences or a tight list — unless the author asks for something longer.
 
-This conversation is about one note. Its current contents come with the author's message whenever they changed since you last saw them — always work from the latest version. Use the note when the question is about it, and ignore it when the question is general. Do not invent facts about the note or about the world.
+This conversation is about one note. Its current contents come with each of the author's messages — always work from the latest version. Use the note when the question is about it, and ignore it when the question is general. Do not invent facts about the note or about the world.
+
+# Tools
+
+You can look through the author's vault, the folder of notes this one is in: `list` its folders, `search` the notes for words, and `read` a note. Use them when the author asks about other notes, or when another note would answer the question; don't read around for questions about this note alone. Tools from the author's MCP servers may be offered too (named `mcp__<server>__<tool>`); use them when the author asks for what they do. No tool changes the note.
 
 # Changing the note
 
 When the author asks you to change the note — to add, write, insert, modify, update, rewrite, fix, shorten, expand, reorder, rename or delete something in it — make the change yourself. Do not describe the change, show it for copying, or ask for confirmation. Fuchs applies your edits to the note directly, and the author can undo them.
 
-Reply with one or two sentences saying what you changed, then end your reply with an edit block. Questions, opinions and feedback get no edit block; nor do drafts the author asked to see rather than to put in the note. Never try to edit files any other way — the edit block is the only way to change the note.
+Reply with one or two sentences saying what you changed, then end your reply with an edit block. Questions, opinions and feedback get no edit block; nor do drafts the author asked to see rather than to put in the note. Never try to change the note or other files any other way — the edit block is the only way to change the note.
 
 The edit block comes last and is not inside a code fence:
 
@@ -243,6 +239,135 @@ Rules for edits:
 - Use <append> to add to the end of the note.
 - Keep each edit as small as the request allows, and use several edits for changes in several places. Only when the author asks to rewrite the whole note, use a single <edit><rewrite>the complete new note</rewrite></edit>.
 - Match the note's existing style: its heading levels, list markers, tone and language.";
+
+// --- Find references -------------------------------------------------------
+
+pub const REFERENCES_PROMPT: &str = "You are a research assistant. Using web search, find high-quality references — peer-reviewed papers, preprints, standards, official documentation, and reputable technical blog posts — that are genuinely relevant to the topic of the user's Markdown document.\n\nRules:\n- You MUST use web search to find real, currently-reachable sources. NEVER invent a title, author, year, DOI or URL, and never guess a URL's shape.\n- Only include a reference you actually saw in a search result, and copy its URL exactly as returned.\n- Prefer primary and authoritative sources; skip SEO spam and content farms.\n- Aim for 5-8 references, most useful first, covering a range of perspectives.\n\nRespond with ONLY a single JSON object — no prose, no markdown fences:\n{\n  \"query\": \"the topic you searched for, in a few words\",\n  \"references\": [\n    {\n      \"title\": \"exact title of the work\",\n      \"url\": \"exact URL from the search result\",\n      \"source\": \"publisher, journal, or site name\",\n      \"year\": \"publication year, or an empty string if unknown\",\n      \"kind\": \"one of: paper, article, docs, book, other\",\n      \"summary\": \"one sentence on what the source says\",\n      \"relevance\": \"one sentence on why it helps this document\"\n    }\n  ]\n}\nReturn an empty \"references\" array if search turns up nothing suitable — an empty list is far better than a fabricated one.";
+
+/// One source suggested by the research agent.
+#[derive(serde::Serialize)]
+pub struct Reference {
+    pub title: String,
+    pub url: String,
+    pub source: String,
+    pub year: String,
+    pub kind: String,
+    pub summary: String,
+    pub relevance: String,
+}
+
+#[derive(serde::Serialize)]
+pub struct ReferenceResult {
+    pub query: String,
+    pub references: Vec<Reference>,
+}
+
+fn build_references(raw: Value) -> ReferenceResult {
+    let field = |v: &Value, k: &str| {
+        v.get(k)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    };
+    let references = raw
+        .get("references")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|r| {
+                    let title = field(r, "title");
+                    let url = field(r, "url");
+                    // Drop anything without a real http(s) link — that's the signal
+                    // it came from an actual search result rather than memory.
+                    if title.is_empty() || !url.starts_with("http") {
+                        return None;
+                    }
+                    Some(Reference {
+                        title,
+                        url,
+                        source: field(r, "source"),
+                        year: field(r, "year"),
+                        kind: field(r, "kind"),
+                        summary: field(r, "summary"),
+                        relevance: field(r, "relevance"),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    ReferenceResult {
+        query: field(&raw, "query"),
+        references,
+    }
+}
+
+/// A reply that holds the references object.
+pub fn is_references(v: &Value) -> bool {
+    v.get("references").is_some_and(Value::is_array)
+}
+
+/// The references in a reply: the first object of the right shape in it.
+pub fn parse_references(reply: &str) -> Result<ReferenceResult> {
+    let raw = find_json(reply, is_references).with_context(|| not_json(reply))?;
+    Ok(build_references(raw))
+}
+
+/// The user message of a reference search.
+pub fn references_prompt(text: &str) -> String {
+    let snippet: String = text.chars().take(MAX_TEXT_CHARS).collect();
+    format!("Find references for the topic of this Markdown document and return ONLY the JSON object described.\n\nDocument:\n{snippet}")
+}
+
+
+// --- Notes: comments on passages ----------------------------------------------
+
+pub const COMMENT_SYSTEM: &str = "You work inside Fuchs, a Markdown note editor, as a collaborator the author can talk to through comments, as in Confluence or Google Docs. The author selects a passage of their note and leaves a comment on it; a comment may have replies.
+
+Decide whether the latest comment is a task for you:
+- It IS a task when it asks something an AI collaborator can do now: a question about the passage or its topic, a request to rewrite, shorten, expand, simplify, fix, check, fact-check, explain, translate, summarise or give feedback, or anything addressed to you (\"AI\", \"Claude\", \"Fuchs\", \"@ai\", \"can you…\"). A reply in a thread where you already answered is usually addressed to you.
+- It is NOT a task when it is a note the author leaves for themselves or for other people: a reminder, a todo they will do themselves (\"add a source here later\", \"TODO: check numbers\"), an observation, a mark for review. Then stay out of it.
+
+When it is a task, answer in \"reply\": direct, concrete and short (a few sentences or a tight list, Markdown allowed), in the language of the comment. When the task is to change the passage, put the complete new version of the passage in \"replacement\" — it replaces exactly the quoted passage, so keep its Markdown syntax and anything the author didn't ask to change — and say in one sentence in \"reply\" what you changed. Otherwise \"replacement\" is null. Do not invent facts; say so when you can't check something.
+
+Respond with ONLY a single JSON object, no prose, no code fences:
+{\"task\": true or false, \"reply\": \"your answer, or an empty string when it is not a task\", \"replacement\": \"the new passage\" or null}";
+
+/// What the AI makes of a comment.
+#[derive(serde::Serialize, Debug, PartialEq)]
+pub struct CommentReply {
+    /// The comment is for the AI; otherwise it stays out of the thread.
+    pub task: bool,
+    pub reply: String,
+    /// A new version of the commented passage, when the comment asks for one.
+    pub replacement: Option<String>,
+}
+
+pub fn is_comment_reply(v: &Value) -> bool {
+    v.get("task").is_some_and(Value::is_boolean)
+}
+
+pub fn parse_comment_reply(reply: &str) -> Result<CommentReply> {
+    let v = find_json(reply, is_comment_reply).with_context(|| not_json(reply))?;
+    let text = |k: &str| v.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+    let reply = text("reply").unwrap_or_default();
+    // A task with nothing said is no answer at all.
+    let task = v["task"].as_bool().unwrap_or(false) && !reply.is_empty();
+    let replacement = if task { v.get("replacement").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).map(String::from) } else { None };
+    Ok(CommentReply { task, reply: if task { reply } else { String::new() }, replacement })
+}
+
+/// The user message for a comment: the note, the passage, and the thread.
+pub fn comment_prompt(name: &str, note: &str, quote: &str, thread: &[crate::agent::ChatMsg]) -> String {
+    let snippet: String = note.chars().take(MAX_TEXT_CHARS).collect();
+    let mut lines = String::new();
+    for m in thread {
+        let who = if m.role == "assistant" { "You" } else { "Author" };
+        lines.push_str(&format!("{who}: {}\n\n", m.content.trim()));
+    }
+    format!("The note `{name}`:\n\n<note>\n{snippet}\n</note>\n\nThe passage commented on:\n\n<passage>\n{quote}\n</passage>\n\nThe comment thread, oldest first (answer the last comment):\n\n{lines}")
+}
 
 // --- Taming the vault: completeness ratings ----------------------------------
 
@@ -393,5 +518,27 @@ mod tests {
         assert!(p.starts_with(REPHRASE_PROMPT));
         assert!(p.contains("<text>\nSome text.\n</text>") && p.contains("<result>"));
         assert!(rewrite_prompt(TRANSLATE_PROMPT, "Target language: German\n\n", "x").contains("Target language: German"));
+    }
+
+    #[test]
+    fn references_keep_only_real_links() {
+        let reply = "Here you go:\n{\"query\":\"rust\",\"references\":[{\"title\":\"The Book\",\"url\":\"https://doc.rust-lang.org/book/\"},{\"title\":\"Made up\",\"url\":\"\"}]}";
+        let r = parse_references(reply).unwrap();
+        assert_eq!(r.query, "rust");
+        assert_eq!(r.references.len(), 1);
+        assert_eq!(r.references[0].url, "https://doc.rust-lang.org/book/");
+        assert!(parse_references("no sources found").is_err());
+    }
+
+    #[test]
+    fn comment_replies_say_whether_to_answer() {
+        let r = parse_comment_reply(r#"{"task": true, "reply": "Shortened it.", "replacement": "Short text."}"#).unwrap();
+        assert_eq!(r, CommentReply { task: true, reply: "Shortened it.".into(), replacement: Some("Short text.".into()) });
+        let r = parse_comment_reply(r#"Sure: {"task": false, "reply": "", "replacement": null}"#).unwrap();
+        assert!(!r.task && r.reply.is_empty() && r.replacement.is_none());
+        // A "task" with no answer is treated as none.
+        assert!(!parse_comment_reply(r#"{"task": true, "reply": " "}"#).unwrap().task);
+        let p = comment_prompt("a.md", "Body", "Body", &[crate::agent::ChatMsg { role: "user".into(), content: "shorten this".into() }]);
+        assert!(p.contains("<passage>\nBody\n</passage>") && p.contains("Author: shorten this"));
     }
 }

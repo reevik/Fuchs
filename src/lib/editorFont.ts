@@ -34,7 +34,36 @@ export const MAX_SIZE = 26;
 const FAMILY_KEY = "editor.fontFamily";
 const SIZE_KEY = "editor.fontSize";
 
-export function stackFor(id: string): string {
+/** A font installed on this computer, as the picker lists it. */
+export interface SystemFont {
+  name: string;
+  kind: "serif" | "sans" | "mono" | "other";
+}
+
+/** Ids of installed fonts are `font:<family name>`. */
+export const SYSTEM_PREFIX = "font:";
+
+export function systemFontId(name: string): string {
+  return SYSTEM_PREFIX + name;
+}
+
+/** What to fall back on when a picked font is gone (uninstalled, other Mac). */
+const FALLBACK: Record<string, string> = {
+  serif: 'ui-serif, Georgia, serif',
+  mono: 'ui-monospace, Menlo, monospace',
+  sans: '-apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif',
+};
+
+/** A known id: a built-in choice or an installed font. */
+function isFontId(id: string): boolean {
+  return FONT_OPTIONS.some((f) => f.id === id) || (id.startsWith(SYSTEM_PREFIX) && id.length > SYSTEM_PREFIX.length);
+}
+
+export function stackFor(id: string, kind?: string): string {
+  if (id.startsWith(SYSTEM_PREFIX)) {
+    const name = id.slice(SYSTEM_PREFIX.length).replace(/["\\]/g, "");
+    return `"${name}", ${FALLBACK[kind ?? ""] ?? FALLBACK.sans}`;
+  }
   return (FONT_OPTIONS.find((f) => f.id === id) ?? FONT_OPTIONS[0]).stack;
 }
 
@@ -42,7 +71,7 @@ export function loadEditorFont(): { family: string; size: number } {
   const family = localStorage.getItem(FAMILY_KEY) ?? DEFAULT_FONT;
   const raw = Number(localStorage.getItem(SIZE_KEY));
   const size = Number.isFinite(raw) && raw >= MIN_SIZE && raw <= MAX_SIZE ? raw : DEFAULT_SIZE;
-  return { family: FONT_OPTIONS.some((f) => f.id === family) ? family : DEFAULT_FONT, size };
+  return { family: isFontId(family) ? family : DEFAULT_FONT, size };
 }
 
 export function saveEditorFont(family: string, size: number): void {
@@ -75,7 +104,7 @@ export function loadPanelFont(): { family: string; size: number } {
   const family = localStorage.getItem(PANEL_FAMILY_KEY) ?? DEFAULT_FONT;
   const raw = Number(localStorage.getItem(PANEL_SIZE_KEY));
   const size = Number.isFinite(raw) && raw >= PANEL_MIN_SIZE && raw <= PANEL_MAX_SIZE ? raw : PANEL_BASE_SIZE;
-  return { family: FONT_OPTIONS.some((f) => f.id === family) ? family : DEFAULT_FONT, size };
+  return { family: isFontId(family) ? family : DEFAULT_FONT, size };
 }
 
 export function savePanelFont(family: string, size: number): void {

@@ -1,3 +1,4 @@
+import Spinner from "./Spinner";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -17,8 +18,8 @@ import { notifyVaultChanged } from "../lib/contentIndex";
 import { deletePath as deleteOne, movePath as moveOne } from "../lib/api";
 import {
   applyReorganization,
-  pawProblem,
-  pawStatus,
+  aiProblem,
+  aiStatus,
   proposeReorganization,
   type Move,
   type ReorgProposal,
@@ -209,7 +210,11 @@ export default function VaultSidebar({
   const [filter, setFilter] = useState("");
   const [sortDir, setSortDir] = useState<SortDir>("asc");
 
-  const { data: tree } = useQuery({
+  const {
+    data: tree,
+    isPending: treeLoading,
+    error: treeError,
+  } = useQuery({
     queryKey: ["tree", activeVault.path],
     queryFn: () => readVaultTree(activeVault.path),
   });
@@ -768,6 +773,24 @@ export default function VaultSidebar({
             onCancel={() => setCreating(null)}
             onSubmit={(name) => createMutation.mutate({ ...creating, name })}
           />
+        )}
+
+        {treeLoading && (
+          // Delayed fade-in, so a local vault doesn't flash it; a vault in
+          // iCloud can take a while as macOS downloads its folders.
+          <div
+            role="status"
+            className="loading-in flex flex-col items-center gap-2.5 px-3 py-10 text-center text-[var(--text-tertiary)]"
+          >
+            <Spinner size={18} />
+            <p className="text-[12px]">Loading {activeVault.name}…</p>
+          </div>
+        )}
+
+        {treeError && !tree && (
+          <p className="px-3 py-6 text-center text-[12px] leading-relaxed text-red-700">
+            Couldn't read this vault: {String((treeError as Error)?.message ?? treeError)}
+          </p>
         )}
 
         {tree && tree.length === 0 && !creating && (
@@ -1395,8 +1418,8 @@ function TameStatus({
   onCancelPlan: () => void;
   onToggleStubs: () => void;
 }) {
-  const { data: paw } = useQuery({ queryKey: ["paw-status"], queryFn: () => pawStatus() });
-  const provider = paw?.using ? paw.using.slice(paw.using.indexOf("/") + 1) : "Paw";
+  const { data: ai } = useQuery({ queryKey: ["ai-status"], queryFn: aiStatus });
+  const provider = ai?.label ? `${ai.label} (${ai.model})` : "your AI provider";
   const notes = (n: number) => `${n} note${n === 1 ? "" : "s"}`;
 
   if (plan) {
@@ -1453,14 +1476,7 @@ function TameStatus({
   if (last) {
     let message: string;
     if (last.error) {
-      const why =
-        pawProblem(last.error) === "missing"
-          ? "Paw isn't running — start it, then try again"
-          : pawProblem(last.error) === "outdated"
-            ? "Paw needs an update"
-            : pawProblem(last.error) === "no-model"
-              ? "Paw has no model yet — connect a provider in Paw's Settings"
-              : last.error;
+      const why = aiProblem(last.error) ? "No AI provider yet — set one up in Settings › AI" : last.error;
       message = `Stopped: ${why}. Ratings made so far are kept.`;
     } else if (last.cancelled) {
       message = `Stopped after rating ${notes(last.rated)}. Run it again to finish; rated notes are skipped.`;
@@ -1571,9 +1587,7 @@ type Reorg =
 
 function errorText(e: unknown): string {
   const text = typeof e === "string" ? e : e instanceof Error ? e.message : String(e);
-  if (pawProblem(text) === "missing") return "Paw isn't running — start it, then try again.";
-  if (pawProblem(text) === "outdated") return "Paw needs an update.";
-  if (pawProblem(text) === "no-model") return "Paw has no model yet — connect a provider in Paw's Settings.";
+  if (aiProblem(text)) return "No AI provider yet — set one up in Settings › AI.";
   return text;
 }
 

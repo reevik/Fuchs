@@ -1,6 +1,8 @@
 use crate::fs_vault::{self, IndexEntry, TreeNode};
 use crate::llm::{self, Review};
-use crate::paw::{self, Paw};
+use crate::agent::{self, ChatMsg};
+use crate::ai::{self, AiSettings, ProviderSettings};
+use crate::chats::ChatStore;
 use crate::{AppState, VaultRef};
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use std::path::{Path, PathBuf};
@@ -18,7 +20,7 @@ pub fn list_vaults(state: State<'_, AppState>) -> Vec<VaultRef> {
 
 /// Registers a folder as a vault. Validates it is a real directory, de-duplicates
 /// against the existing list, persists the updated list, and returns it.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn add_vault(path: String, state: State<'_, AppState>) -> Result<Vec<VaultRef>, String> {
     let dir = PathBuf::from(&path);
     if !dir.is_dir() {
@@ -42,7 +44,7 @@ pub fn add_vault(path: String, state: State<'_, AppState>) -> Result<Vec<VaultRe
 /// Creates a brand-new vault: makes a folder called `name` inside `parent`, then
 /// registers it. Unlike `create_folder`, `parent` need not already be inside a
 /// registered vault — this is how a first/independent vault root is established.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn create_vault(parent: String, name: String, state: State<'_, AppState>) -> Result<String, String> {
     let parent_dir = PathBuf::from(&parent);
     if !parent_dir.is_dir() {
@@ -68,7 +70,7 @@ pub fn create_vault(parent: String, name: String, state: State<'_, AppState>) ->
     Ok(path_str)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn remove_vault(path: String, state: State<'_, AppState>) -> Result<Vec<VaultRef>, String> {
     let mut vaults = state.vaults.lock().unwrap();
     vaults.retain(|v| v.path != path);
@@ -176,14 +178,14 @@ pub fn create_folder(dir: String, name: String, state: State<'_, AppState>) -> R
 }
 
 #[tauri::command(async)]
-pub fn rename_path(from: String, name: String, paw: State<'_, Paw>, state: State<'_, AppState>) -> Result<String, String> {
+pub fn rename_path(from: String, name: String, chats: State<'_, ChatStore>, state: State<'_, AppState>) -> Result<String, String> {
     let f = PathBuf::from(&from);
     ensure_within_vaults(&f, &state)?;
     let to = fs_vault::rename_path(&f, &name)
         .map(|p| p.to_string_lossy().to_string())
         .map_err(|e| e.to_string())?;
     // A note's chat goes with it.
-    paw.chats.moved(&from, &to);
+    chats.moved(&from, &to);
     Ok(to)
 }
 
@@ -206,7 +208,7 @@ pub fn import_files(
 }
 
 #[tauri::command(async)]
-pub fn move_path(from: String, dir: String, paw: State<'_, Paw>, state: State<'_, AppState>) -> Result<String, String> {
+pub fn move_path(from: String, dir: String, chats: State<'_, ChatStore>, state: State<'_, AppState>) -> Result<String, String> {
     let f = PathBuf::from(&from);
     let d = PathBuf::from(&dir);
     ensure_within_vaults(&f, &state)?;
@@ -214,7 +216,7 @@ pub fn move_path(from: String, dir: String, paw: State<'_, Paw>, state: State<'_
     let to = fs_vault::move_into(&f, &d)
         .map(|p| p.to_string_lossy().to_string())
         .map_err(|e| e.to_string())?;
-    paw.chats.moved(&from, &to);
+    chats.moved(&from, &to);
     Ok(to)
 }
 
@@ -231,13 +233,13 @@ pub fn copy_path(from: String, dir: String, state: State<'_, AppState>) -> Resul
 }
 
 #[tauri::command(async)]
-pub async fn delete_path(path: String, paw: State<'_, Paw>, state: State<'_, AppState>) -> Result<(), String> {
+pub async fn delete_path(path: String, chats: State<'_, ChatStore>, state: State<'_, AppState>) -> Result<(), String> {
     let p = PathBuf::from(&path);
     ensure_within_vaults(&p, &state)?;
     fs_vault::delete_path(&p).map_err(|e| e.to_string())?;
-    // Its chats go too (Paw forgets them).
-    for note in paw.chats.notes_under(&path) {
-        paw.forget_chat(&note).await;
+    // Its chats go too.
+    for note in chats.notes_under(&path) {
+        chats.remove(&note);
     }
     Ok(())
 }
@@ -276,7 +278,7 @@ pub fn set_toolbar_checked(checked: bool, app: tauri::AppHandle) {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn reveal_in_finder(path: String, app: tauri::AppHandle) -> Result<(), String> {
     app.opener()
         .reveal_item_in_dir(&path)
@@ -300,13 +302,9 @@ pub fn open_external(url: String, app: tauri::AppHandle) -> Result<(), String> {
 /// its nearest existing ancestor) must live inside one of the registered vault
 /// roots. Prevents a compromised frontend from reading/writing arbitrary files.
 fn ensure_within_vaults(target: &Path, state: &AppState) -> Result<(), String> {
-    let roots: Vec<PathBuf> = state
-        .vaults
-        .lock()
-        .unwrap()
-        .iter()
-        .filter_map(|v| std::fs::canonicalize(&v.path).ok())
-        .collect();
+    // Resolve the paths after letting go of the lock: on iCloud that can be slow.
+    let vaults = state.vaults.lock().unwrap().clone();
+    let roots: Vec<PathBuf> = vaults.iter().filter_map(|v| std::fs::canonicalize(&v.path).ok()).collect();
     if roots.is_empty() {
         return Err("no vaults are registered".to_string());
     }
@@ -392,118 +390,139 @@ pub fn save_attachment(
 }
 
 // ---------------------------------------------------------------------------
-// AI agent: everything runs in Paw (see paw.rs)
+// AI: the built-in agent (see agent/ and ai.rs)
 // ---------------------------------------------------------------------------
 
-/// Paw's state for the panels and Settings: whether it runs (and is new
-/// enough), its providers and models, the model Fuchs uses, and where to get
-/// Paw. `rescan` asks Paw to check its providers again.
-#[tauri::command]
-pub async fn paw_status(rescan: Option<bool>, paw: State<'_, Paw>, state: State<'_, AppState>) -> Result<serde_json::Value, String> {
-    let chosen = state.ai.lock().map(|a| a.model.clone()).unwrap_or_default();
-    let (status, models) = match paw.models(rescan.unwrap_or(false)).await {
-        Ok(m) => ("ready", m),
-        Err(e) if e == paw::NOT_RUNNING || e == paw::OUTDATED => (if e == paw::OUTDATED { "outdated" } else { "missing" }, serde_json::Value::Null),
-        Err(e) => return Err(e),
-    };
-    let using = match status {
-        "ready" => paw.pick(&chosen).await.ok().map(|(p, m)| format!("{p}/{m}")),
-        _ => None,
-    };
-    let status = if status == "ready" && using.is_none() { "no-model" } else { status };
-    Ok(serde_json::json!({
-        "status": status,
-        "providers": models.get("providers").cloned().unwrap_or_else(|| serde_json::json!([])),
-        "default": models.get("default").cloned().unwrap_or(serde_json::Value::Null),
-        "chosen": chosen,
-        "using": using,
-        "url": paw::PAW_URL,
-        "installed": paw_installed(),
-    }))
+fn preferred(state: &State<'_, AppState>) -> String {
+    state.ai.lock().map(|a| a.provider.clone()).unwrap_or_default()
 }
 
-/// Paw.app is in an Applications folder.
-fn paw_installed() -> bool {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    [PathBuf::from("/Applications/Paw.app"), home.join("Applications/Paw.app")].iter().any(|p| p.is_dir())
-}
-
-/// Start Paw (its window starts its background process).
-#[tauri::command]
-pub fn open_paw() -> Result<(), String> {
-    std::process::Command::new("/usr/bin/open")
-        .args(["-b", "net.reevik.paw"])
-        .status()
-        .map_err(|e| e.to_string())
-        .and_then(|s| if s.success() { Ok(()) } else { Err("Paw isn't installed.".to_string()) })
-}
-
-fn chosen_model(state: &State<'_, AppState>) -> String {
-    state.ai.lock().map(|a| a.model.clone()).unwrap_or_default()
-}
-
-/// The AI settings: the Paw model Fuchs uses ("" = Paw's default).
-#[tauri::command]
-pub fn get_ai_settings(state: State<'_, AppState>) -> llm::AiSettings {
-    state.ai.lock().map(|a| a.clone()).unwrap_or_default()
-}
-
-#[tauri::command]
-pub async fn set_model(model: String, paw: State<'_, Paw>, state: State<'_, AppState>) -> Result<llm::AiSettings, String> {
-    let model = model.trim().to_string();
+fn save_ai(state: &State<'_, AppState>, change: impl FnOnce(&mut AiSettings)) -> Result<AiSettings, String> {
     let updated = {
         let mut ai = state.ai.lock().map_err(|e| e.to_string())?;
-        ai.model = model;
+        change(&mut ai);
         ai.clone()
     };
-    if let Some(dir) = state.settings_path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    std::fs::write(&state.settings_path, serde_json::to_string_pretty(&updated).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
-    // Running chats go on with the new model from their next message.
-    paw.close_all().await;
+    updated.save(&state.settings_path)?;
     Ok(updated)
+}
+
+/// Where Fuchs's AI stands, for the panels and Settings: `ready` with the
+/// provider and model that will answer, or `no-provider` when none is set up.
+/// `preferred` is the provider picked in Settings ("" = automatic).
+#[tauri::command]
+pub async fn ai_status(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let chosen = preferred(&state);
+    Ok(match ai::provider(&chosen).await {
+        Ok(p) => {
+            let model = agent::model_for(&p);
+            serde_json::json!({ "status": "ready", "provider": p, "label": agent::label(&p), "model": model, "preferred": chosen, "webSearch": agent::searches_web(&p) })
+        }
+        Err(_) => serde_json::json!({ "status": "no-provider", "provider": null, "label": null, "model": null, "preferred": chosen, "webSearch": false }),
+    })
+}
+
+/// Pick the provider Fuchs uses; "" goes back to automatic.
+#[tauri::command]
+pub fn set_ai_provider(provider: String, state: State<'_, AppState>) -> Result<(), String> {
+    let provider = provider.trim().to_string();
+    if !provider.is_empty() && !agent::is_provider(&provider) {
+        return Err(format!("Unknown AI provider “{provider}”."));
+    }
+    save_ai(&state, |ai| ai.provider = provider).map(|_| ())
+}
+
+/// Set a provider's model and (OpenAI-compatible) base URL; empty clears them.
+#[tauri::command]
+pub fn ai_configure(provider: String, model: Option<String>, base_url: Option<String>, state: State<'_, AppState>) -> Result<(), String> {
+    agent::configure(provider.clone(), model.clone(), base_url.clone())?;
+    let clean = |s: Option<String>| s.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let p = ProviderSettings { model: clean(model), base_url: clean(base_url) };
+    save_ai(&state, |ai| {
+        if p == ProviderSettings::default() {
+            ai.providers.remove(&provider);
+        } else {
+            ai.providers.insert(provider, p);
+        }
+    })
+    .map(|_| ())
+}
+
+/// Open `mcp_servers.json` (made when missing) in the default text editor.
+#[tauri::command]
+pub async fn open_mcp_config() -> Result<(), String> {
+    let file = agent::mcp::mcp_config_file().await?;
+    let status = std::process::Command::new("/usr/bin/open").args(["-t", &file]).status().map_err(|e| e.to_string())?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("Couldn't open {file}."))
+    }
 }
 
 /// Rephrases a selected span of text.
 #[tauri::command]
-pub async fn rephrase(text: String, paw: State<'_, Paw>, state: State<'_, AppState>) -> Result<String, String> {
+pub async fn rephrase(text: String, state: State<'_, AppState>) -> Result<String, String> {
     // Truncating would silently drop the end of the selection, so refuse instead.
     if text.chars().count() > llm::MAX_TEXT_CHARS {
         return Err("The selection is too long — rephrase a section at a time.".to_string());
     }
-    complete_rewrite(&paw, &state, llm::REPHRASE_PROMPT, "", &text, 8192).await
+    complete_rewrite(&state, llm::REPHRASE_PROMPT, "", &text).await
 }
 
-/// Reference search needs live web search, which Paw doesn't offer yet.
+/// Finds sources for the note's topic with the provider's own web search, so
+/// every reference is one the model saw in a search result. The reply
+/// streams to the panel as it's written.
 #[tauri::command]
-pub async fn find_references(_text: String) -> Result<serde_json::Value, String> {
-    Err("Reference search needs live web search, which isn't available through Paw yet.".to_string())
+pub async fn find_references(text: String, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<llm::ReferenceResult, String> {
+    let provider = ai::provider(&preferred(&state)).await?;
+    if !agent::searches_web(&provider) {
+        return Err(format!(
+            "{} can't search the web, so it can't find references. Pick Claude, ChatGPT, OpenAI or OpenRouter in Settings › AI.",
+            agent::label(&provider)
+        ));
+    }
+    let emit = |acc: &str| {
+        let _ = app.emit("ai:references-progress", serde_json::json!({ "text": acc, "activity": "" }));
+    };
+    let prompt = llm::references_prompt(&text);
+    let reply = ai::search(&provider, llm::REFERENCES_PROMPT, &prompt, &emit).await?;
+    if llm::find_json(&reply, llm::is_references).is_some() {
+        return llm::parse_references(&reply).map_err(|e| format!("{e:#}"));
+    }
+    let again = llm::retry_prompt(llm::REFERENCES_PROMPT, &prompt);
+    let reply = ai::search(&provider, llm::REFERENCES_PROMPT, &again, &emit).await?;
+    llm::parse_references(&reply).map_err(|e| format!("{e:#}"))
 }
 
 /// Reviews the given note text; the reply streams to the panel as it's written.
 #[tauri::command]
-pub async fn suggest_improvements(text: String, app: tauri::AppHandle, paw: State<'_, Paw>, state: State<'_, AppState>) -> Result<Review, String> {
+pub async fn suggest_improvements(text: String, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<Review, String> {
     let emit = |acc: &str| {
         let _ = app.emit("ai:review-progress", acc.to_string());
     };
-    let reply = complete_json(&paw, &state, llm::SYSTEM_PROMPT, &llm::review_prompt(&text), 8192, llm::is_review, emit).await?;
+    let reply = complete_json(&state, llm::SYSTEM_PROMPT, &llm::review_prompt(&text), llm::is_review, emit).await?;
     llm::parse_review(&reply).map_err(|e| format!("{e:#}"))
 }
 
-/// One turn of a note's Editorial chat. The note has its own session in Paw,
-/// which keeps the conversation; the note's current text goes along when it
-/// changed since the session last saw it. `context` tells the agent what came
-/// of its last reply (the edits Fuchs applied).
+/// The registered vault a note is in.
+fn vault_of(note: &Path, state: &AppState) -> Option<PathBuf> {
+    state.vaults.lock().unwrap().iter().map(|v| PathBuf::from(&v.path)).filter(|v| note.starts_with(v)).max_by_key(|v| v.as_os_str().len())
+}
+
+/// One turn of a note's Editorial chat. `history` is the conversation so far
+/// (the thread the panel shows), and the note's current text goes along. The
+/// agent may read and search the note's vault and use the MCP servers' tools.
+/// `context` tells it what came of its last reply (the edits Fuchs applied).
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn chat(
     note_path: String,
     note_text: String,
     message: String,
     context: Option<String>,
+    history: Option<Vec<ChatMsg>>,
     app: tauri::AppHandle,
-    paw: State<'_, Paw>,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
     let message = message.trim();
@@ -511,33 +530,70 @@ pub async fn chat(
         return Err("Nothing to send.".to_string());
     }
     ensure_within_vaults(Path::new(&note_path), &state)?;
+    let vault = vault_of(Path::new(&note_path), &state);
     let message = match context.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
         Some(c) => format!("[{c}]\n\n{message}"),
         None => message.to_string(),
     };
-    let emit = |acc: &str| {
+    let on_text = |acc: &str| {
         let _ = app.emit("ai:chat-progress", serde_json::json!({ "note": note_path, "text": acc }));
     };
-    paw.chat(&chosen_model(&state), &note_path, &note_text, &message, emit).await
+    let on_status = |status: &str| {
+        let _ = app.emit("ai:chat-status", serde_json::json!({ "note": note_path, "status": status }));
+    };
+    let history = history.unwrap_or_default();
+    // Hidden notes are never sent to the AI: the agent can't open them.
+    let hidden = vault.as_deref().map(hidden_notes).unwrap_or_default();
+    ai::chat(&preferred(&state), vault.as_deref(), &hidden, &note_path, &note_text, &history, &message, on_text, on_status).await
 }
 
 /// A note's chat as the panel shows it.
 #[tauri::command]
-pub fn chat_thread(note_path: String, paw: State<'_, Paw>) -> Vec<serde_json::Value> {
-    paw.chats.thread(&note_path)
+pub fn chat_thread(note_path: String, chats: State<'_, ChatStore>) -> Vec<serde_json::Value> {
+    chats.thread(&note_path)
 }
 
-#[tauri::command]
-pub fn save_chat_thread(note_path: String, messages: Vec<serde_json::Value>, paw: State<'_, Paw>, state: State<'_, AppState>) -> Result<(), String> {
+#[tauri::command(async)]
+pub fn save_chat_thread(note_path: String, messages: Vec<serde_json::Value>, chats: State<'_, ChatStore>, state: State<'_, AppState>) -> Result<(), String> {
     ensure_within_vaults(Path::new(&note_path), &state)?;
-    paw.chats.save_thread(&note_path, messages)
+    chats.save_thread(&note_path, messages)
 }
 
-/// Clear a note's chat: Paw forgets the conversation too.
+/// Clear a note's chat (its comments stay).
 #[tauri::command]
-pub async fn clear_chat(note_path: String, paw: State<'_, Paw>) -> Result<(), String> {
-    paw.forget_chat(&note_path).await;
-    Ok(())
+pub fn clear_chat(note_path: String, chats: State<'_, ChatStore>) -> Result<(), String> {
+    chats.save_thread(&note_path, vec![])
+}
+
+/// A note's comments, as the Notes panel shows them.
+#[tauri::command]
+pub fn note_comments(note_path: String, chats: State<'_, ChatStore>) -> Vec<serde_json::Value> {
+    chats.comments(&note_path)
+}
+
+#[tauri::command(async)]
+pub fn save_note_comments(note_path: String, comments: Vec<serde_json::Value>, chats: State<'_, ChatStore>, state: State<'_, AppState>) -> Result<(), String> {
+    ensure_within_vaults(Path::new(&note_path), &state)?;
+    chats.save_comments(&note_path, comments)
+}
+
+/// The AI's take on a comment the author left on a passage: whether it's a
+/// task for the AI and, if so, its reply, and a new version of the passage
+/// when the comment asks for a change. `thread` is the comment and its
+/// replies so far, oldest first.
+#[tauri::command]
+pub async fn comment_reply(
+    note_path: String,
+    note_text: String,
+    quote: String,
+    thread: Vec<ChatMsg>,
+    state: State<'_, AppState>,
+) -> Result<llm::CommentReply, String> {
+    ensure_within_vaults(Path::new(&note_path), &state)?;
+    let name = Path::new(&note_path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let prompt = llm::comment_prompt(&name, &note_text, &quote, &thread);
+    let reply = complete_json(&state, llm::COMMENT_SYSTEM, &prompt, llm::is_comment_reply, |_| {}).await?;
+    llm::parse_comment_reply(&reply).map_err(|e| format!("{e:#}"))
 }
 
 /// The version as shown to people, e.g. "1.1.0.beta".
@@ -567,16 +623,16 @@ fn signature(path: &Path) -> Option<String> {
     Some(format!("{}:{modified}", meta.len()))
 }
 
-#[tauri::command]
-pub fn note_signatures(paths: Vec<String>, state: State<'_, AppState>) -> Vec<NoteSignature> {
-    paths
+#[tauri::command(async)]
+pub fn note_signatures(paths: Vec<String>, state: State<'_, AppState>) -> Result<Vec<NoteSignature>, String> {
+    Ok(paths
         .into_iter()
         .filter_map(|path| {
             let p = PathBuf::from(&path);
             ensure_within_vaults(&p, &state).ok()?;
             Some(NoteSignature { sig: signature(&p)?, path })
         })
-        .collect()
+        .collect())
 }
 
 /// A note's completeness rating, as stored by the panel.
@@ -609,7 +665,7 @@ fn word_count(text: &str) -> usize {
 /// time; notes with no content to speak of are rated here without asking the
 /// AI at all.
 #[tauri::command]
-pub async fn rate_notes(paths: Vec<String>, paw: State<'_, Paw>, state: State<'_, AppState>) -> Result<Vec<RatedNote>, String> {
+pub async fn rate_notes(paths: Vec<String>, state: State<'_, AppState>) -> Result<Vec<RatedNote>, String> {
     let mut out = Vec::new();
     let mut to_ask: Vec<(usize, String, usize, String)> = Vec::new();
     let mut pending: Vec<(String, String)> = Vec::new(); // (path, sig), indexed by id - 1
@@ -641,7 +697,7 @@ pub async fn rate_notes(paths: Vec<String>, paw: State<'_, Paw>, state: State<'_
     }
 
     if !to_ask.is_empty() {
-        let reply = complete_json(&paw, &state, llm::RATE_SYSTEM, &llm::rate_user_prompt(&to_ask), 4096, llm::is_ratings, |_| {}).await?;
+        let reply = complete_json(&state, llm::RATE_SYSTEM, &llm::rate_user_prompt(&to_ask), llm::is_ratings, |_| {}).await?;
         let ratings = llm::parse_ratings(&reply).map_err(|e| format!("{e:#}"))?;
         for r in ratings {
             let Some((path, sig)) = pending.get(r.id.wrapping_sub(1)) else { continue };
@@ -657,26 +713,18 @@ pub async fn rate_notes(paths: Vec<String>, paw: State<'_, Paw>, state: State<'_
     Ok(out)
 }
 
-/// One prompt through Paw, as plain text.
-async fn complete(paw: &Paw, state: &State<'_, AppState>, system: &str, user: &str, max_tokens: u32) -> Result<String, String> {
-    paw.complete(&chosen_model(state), system, user, Some(max_tokens), |_| {}).await
+/// One prompt to the agent, as plain text.
+async fn complete(state: &State<'_, AppState>, system: &str, user: &str) -> Result<String, String> {
+    ai::complete(&preferred(state), system, user, |_| {}).await
 }
 
 /// A rewrite of the author's selection: only the result between the reply's
 /// tags goes back, so a model's preamble or opinion never replaces their text.
 /// A reply without one is asked again once; after that the selection stays.
-async fn complete_rewrite(
-    paw: &Paw,
-    state: &State<'_, AppState>,
-    instructions: &str,
-    preface: &str,
-    text: &str,
-    max_tokens: u32,
-) -> Result<String, String> {
-    let model = chosen_model(state);
+async fn complete_rewrite(state: &State<'_, AppState>, instructions: &str, preface: &str, text: &str) -> Result<String, String> {
     let prompt = llm::rewrite_prompt(instructions, preface, text);
     for _ in 0..2 {
-        let reply = paw.complete(&model, instructions, &prompt, Some(max_tokens), |_| {}).await?;
+        let reply = complete(state, instructions, &prompt).await?;
         if let Some(result) = llm::rewrite_result(&reply) {
             return Ok(result);
         }
@@ -688,21 +736,19 @@ async fn complete_rewrite(
 /// and then answer in prose, or in JSON of their own making; asking once more,
 /// with the instructions in the message itself, usually gets the right shape.
 async fn complete_json(
-    paw: &Paw,
     state: &State<'_, AppState>,
     system: &str,
     user: &str,
-    max_tokens: u32,
     accept: fn(&serde_json::Value) -> bool,
     on_text: impl Fn(&str),
 ) -> Result<String, String> {
-    let model = chosen_model(state);
-    let reply = paw.complete(&model, system, user, Some(max_tokens), &on_text).await?;
+    let chosen = preferred(state);
+    let reply = ai::complete(&chosen, system, user, &on_text).await?;
     if llm::find_json(&reply, accept).is_some() {
         return Ok(reply);
     }
     let again = llm::retry_prompt(system, user);
-    let reply = paw.complete(&model, system, &again, Some(max_tokens), &on_text).await?;
+    let reply = ai::complete(&chosen, system, &again, &on_text).await?;
     match llm::find_json(&reply, accept) {
         Some(_) => Ok(reply),
         None => Err(llm::not_json(&reply)),
@@ -728,7 +774,6 @@ fn vault_root(vault: &str, state: &AppState) -> Result<PathBuf, String> {
 pub async fn propose_reorganization(
     vault: String,
     exclude: Vec<String>,
-    paw: State<'_, Paw>,
     state: State<'_, AppState>,
 ) -> Result<crate::reorganize::Proposal, String> {
     let root = vault_root(&vault, &state)?;
@@ -742,18 +787,17 @@ pub async fn propose_reorganization(
         return Err("This vault has no notes to organize.".to_string());
     }
     let prompt = crate::reorganize::user_prompt(&root, &notes);
-    // A move per note; leave room for large vaults.
-    let reply = complete(&paw, &state, crate::reorganize::SYSTEM, &prompt, 32_000).await?;
+    let reply = complete(&state, crate::reorganize::SYSTEM, &prompt).await?;
     crate::reorganize::build_proposal(&root, &notes, &reply).map_err(|e| format!("{e:#}"))
 }
 
 /// Applies approved moves, rewriting links so images and note links keep
 /// working. Also used, with the moves reversed, to undo.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn apply_reorganization(
     vault: String,
     moves: Vec<crate::reorganize::Move>,
-    paw: State<'_, Paw>,
+    chats: State<'_, ChatStore>,
     state: State<'_, AppState>,
 ) -> Result<crate::reorganize::ApplyReport, String> {
     let root = vault_root(&vault, &state)?;
@@ -768,7 +812,7 @@ pub fn apply_reorganization(
     let report = crate::reorganize::apply(&root, &pairs).map_err(|e| format!("{e:#}"))?;
     // All moved (or none): the notes' chats go with them.
     for (from, to) in &pairs {
-        paw.chats.moved(&from.to_string_lossy(), &to.to_string_lossy());
+        chats.moved(&from.to_string_lossy(), &to.to_string_lossy());
     }
     Ok(report)
 }
@@ -778,7 +822,7 @@ pub fn apply_reorganization(
 /// The frontmatter of every note that has one, keyed by path — the frontend
 /// parses the labels out of it, so there is a single parser. Same rule as the
 /// editor: first line `---`, ending at the next `---` line.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn read_frontmatters(
     vault: String,
     state: State<'_, AppState>,
@@ -811,7 +855,7 @@ fn label_colors_path(root: &Path) -> PathBuf {
 
 /// Label colours for this vault, kept in `.reevik/labels.json` so they sync
 /// with it; Obsidian ignores dot-folders.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn read_label_colors(
     vault: String,
     state: State<'_, AppState>,
@@ -826,7 +870,7 @@ pub fn read_label_colors(
         .unwrap_or_default())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn write_label_colors(
     vault: String,
     colors: std::collections::HashMap<String, String>,
@@ -843,17 +887,17 @@ pub fn write_label_colors(
 /// Puts missing accents back into a selection (⌘⇧D). The editor checks the
 /// reply changed nothing but accents before applying it.
 #[tauri::command]
-pub async fn restore_diacritics(text: String, paw: State<'_, Paw>, state: State<'_, AppState>) -> Result<String, String> {
+pub async fn restore_diacritics(text: String, state: State<'_, AppState>) -> Result<String, String> {
     // Truncating would silently drop the end of the selection, so refuse instead.
     if text.chars().count() > 40_000 {
         return Err("The selection is too long — restore accents a section at a time.".to_string());
     }
-    complete_rewrite(&paw, &state, llm::DIACRITICS_PROMPT, "", &text, 16_000).await
+    complete_rewrite(&state, llm::DIACRITICS_PROMPT, "", &text).await
 }
 
 /// Translates a selection into `language` (⌘⇧T).
 #[tauri::command]
-pub async fn translate(text: String, language: String, paw: State<'_, Paw>, state: State<'_, AppState>) -> Result<String, String> {
+pub async fn translate(text: String, language: String, state: State<'_, AppState>) -> Result<String, String> {
     let language = language.trim();
     if language.is_empty() {
         return Err("No target language.".to_string());
@@ -861,7 +905,7 @@ pub async fn translate(text: String, language: String, paw: State<'_, Paw>, stat
     if text.chars().count() > 40_000 {
         return Err("The selection is too long — translate a section at a time.".to_string());
     }
-    complete_rewrite(&paw, &state, llm::TRANSLATE_PROMPT, &format!("Target language: {language}\n\n"), &text, 16_000).await
+    complete_rewrite(&state, llm::TRANSLATE_PROMPT, &format!("Target language: {language}\n\n"), &text).await
 }
 
 // --- Hidden notes -------------------------------------------------------------------
@@ -872,25 +916,39 @@ fn hidden_path(root: &Path) -> PathBuf {
 
 /// Notes the author has hidden, as absolute paths. Stored relative to the vault
 /// in `.reevik/hidden.json`, since the vault sits at a different path on each Mac.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn read_hidden(vault: String, state: State<'_, AppState>) -> Result<Vec<String>, String> {
     let root = vault_root(&vault, &state)?;
     let Ok(text) = std::fs::read_to_string(hidden_path(&root)) else {
         return Ok(Vec::new());
     };
     let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-    Ok(v.get("hidden")
+    Ok(hidden_entries(&root, &v).into_iter().map(|p| p.to_string_lossy().into_owned()).collect())
+}
+
+/// The hidden notes listed in `.reevik/hidden.json`, as absolute paths.
+fn hidden_entries(root: &Path, v: &serde_json::Value) -> Vec<PathBuf> {
+    v.get("hidden")
         .and_then(|h| h.as_array())
         .into_iter()
         .flatten()
         .filter_map(|p| p.as_str())
         // Relative only: an absolute or `..` entry would point outside the vault.
         .filter(|p| !p.starts_with('/') && !p.split('/').any(|seg| seg == ".."))
-        .map(|p| root.join(p).to_string_lossy().into_owned())
-        .collect())
+        .map(|p| root.join(p))
+        .collect()
 }
 
-#[tauri::command]
+/// The vault's hidden notes (none when the file is missing or unreadable).
+fn hidden_notes(root: &Path) -> Vec<PathBuf> {
+    std::fs::read_to_string(hidden_path(root))
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .map(|v| hidden_entries(root, &v))
+        .unwrap_or_default()
+}
+
+#[tauri::command(async)]
 pub fn write_hidden(vault: String, paths: Vec<String>, state: State<'_, AppState>) -> Result<(), String> {
     let root = vault_root(&vault, &state)?;
     let mut rel: Vec<String> = paths

@@ -7,7 +7,7 @@
 <p align="center">
 <b>A Markdown editor for macOS — Live preview embedded charts and diagrams, and a built-in writing agent.</b>
 <br>
-<sub>The AI features need <a href="https://github.com/reevik/Paw"><b>Paw</b></a> 1.2.0 or later, running on the same Mac.</sub>
+<sub>With a built-in AI agent on your own provider: Claude, ChatGPT, GitHub Copilot, OpenRouter, OpenAI, or a local model.</sub>
 </p>
 
 <p align="center">
@@ -32,13 +32,22 @@
 
 ### An AI that works on the note, not beside it
 
-> **Requires [Paw](https://github.com/reevik/Paw) 1.2.0 or later.** Fuchs has no AI
-> of its own: every AI feature below runs in Paw, on the same Mac. Paw keeps your
-> sign-ins and keys — Anthropic, GitHub Copilot, ChatGPT, OpenRouter, Ollama, or your
-> own OpenAI-compatible server — so Fuchs needs none. Without Paw, Fuchs is a complete
-> Markdown editor; the AI panel says Paw is missing and links to it.
+Fuchs has its own AI agent, built in: nothing else has to be installed or running.
+It answers on a provider of yours, set up in **Settings › AI**:
 
-Pick the model in Fuchs's Settings › AI, from the providers connected in Paw.
+- **Claude Pro/Max**, **ChatGPT Plus/Pro**, **GitHub Copilot** or **OpenRouter** — sign
+  in in the browser, on the plan you already pay for;
+- an **Anthropic** or **OpenAI** API key;
+- any **OpenAI-compatible** server — Ollama, LM Studio, vLLM — at its address.
+
+Sign-ins and keys stay in the macOS keychain. Pick the provider (or leave it on
+Automatic) and each provider's model in the same place. Without a provider, Fuchs is a
+complete Markdown editor; the AI panel points to Settings.
+
+In the Editorial chat the agent can also **read and search the rest of your vault**,
+and use the tools of your **MCP servers** (Settings › MCP Servers) — an issue tracker,
+a database, a calendar. Local servers and remote ones work, including remote servers
+that need a sign-in.
 
 - **Editorial chat** (`⌘⇧E`) — talk the note through with the agent. Ask it to add,
   change or remove something and it edits the note directly, as a single `⌘Z`.
@@ -46,6 +55,9 @@ Pick the model in Fuchs's Settings › AI, from the providers connected in Paw.
   move it.
 - **Analyze** (`⌘⇧A`) — a quality score for clarity, structure, grammar and tone,
   and specific edits you apply with a click.
+- **References** — sources for the note's topic from a live web search, each with a
+  summary and why it's relevant, ready to insert as a citation. Uses the provider's own
+  search: Claude, ChatGPT, OpenAI and OpenRouter have one.
 - **Rephrase, restore diacritics, translate** (`⌘⇧R`, `⌘⇧D`, `⌘⇧T`) on any
   selection. Diacritic restoration is checked to change accents and nothing else.
 
@@ -93,11 +105,8 @@ stale. `|2` caps the depth; `include-headers=2` adds each note's headings, linke
 
 1. Download the latest Fuchs release and install it. Recent changes are in the
    [changelog](CHANGELOG.md).
-2. For the AI features, install [**Paw**](https://github.com/reevik/Paw/releases/latest)
-   (1.2.0 or later), open it, and connect a provider in Paw's Settings › Agents.
-   Paw has to be running while you use them; Fuchs talks to it over a local socket
-   that only your user account can open.
-3. In Fuchs, open Settings › AI and pick a model (or keep Paw's default).
+2. For the AI features, open Settings › AI and sign in to a provider, or add an API
+   key. Add MCP servers in Settings › MCP Servers if you like.
 
 > The build is ad-hoc signed rather than notarised, so macOS warns on first launch — right-click → **Open**.
 

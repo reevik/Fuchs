@@ -29,7 +29,7 @@ tauri = { version = "2", features = ["macos-private-api", "image-png"] }
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2.7.1"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }  # MCP config keeps its key order
 anyhow = "1.0.103"
 base64 = "0.22"
 chrono = "0.4.45"
@@ -38,8 +38,26 @@ window-vibrancy = "0.7.1"
 # Already in the tree via tauri-utils; used directly to rewrite links when
 # the vault is reorganized.
 regex = "1"
+# The built-in AI agent (as in Rust ADE and Paw): providers, tool calling,
+# the vault tools, and MCP servers. Sign-ins and keys live in the keychain.
+rig-core = { version = "0.46.0", features = ["reqwest"] }
+rig-agent = "0.46.0"
+rig-tools = "0.46.0"
+rig-reqwest = "0.46.0"
+rig-rmcp = "0.46.0"
+rmcp = { version = "3.10", features = ["client", "auth", "transport-child-process", "transport-streamable-http-client-reqwest", "reqwest"] }
+keyring = { version = "4.1.4", features = ["apple-native-keyring-store"] }
+reqwest = { version = "0.13.4", features = ["json", "rustls"], default-features = false }
+futures = "0.3"
+http = "1"
+ring = "0.17"
+async-trait = "0.1"
 
 # Fade the window's blur (window-vibrancy's NSVisualEffectView) for the
 # Appearance ▸ Opacity setting. Same version and features window-vibrancy uses.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-foundation", "NSResponder", "NSView"] }
+objc2-core-text = { version = "0.3.2", default-features = false, features = ["std", "CTFont", "CTFontDescriptor", "CTFontManager", "CTFontTraits", "objc2-core-graphics"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFArray", "CFString", "CFCGTypes"] }
+# Checking that a keychain item exists by its attributes only: no password prompt.
+security-framework = "3"

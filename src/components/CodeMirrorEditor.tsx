@@ -1,3 +1,4 @@
+import { commentMarks, commentOnSelection } from "./commentMarks";
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { Annotation, EditorState, Compartment, StateEffect, StateField, type Extension, type Range } from "@codemirror/state";
 import {
@@ -75,6 +76,8 @@ export interface EditorHandle {
   restoreDiacritics(): void;
   /** Ask for a language and translate the current selection (same as ⌘⇧T). */
   translate(): void;
+  /** Add a note (comment) to the current selection (same as ⌘⌥M). */
+  addNote(): void;
 }
 
 /**
@@ -158,6 +161,13 @@ const theme = EditorView.theme(
   {
     "&": { height: "100%", backgroundColor: "transparent", color: "var(--text-primary)" },
     "&.cm-focused": { outline: "none" },
+    // Passages with a note (comment) on them; the one the Notes panel shows is stronger.
+    ".cm-note-comment": {
+      backgroundColor: "color-mix(in srgb, #f5b400 22%, transparent)",
+      borderBottom: "2px solid color-mix(in srgb, #f5b400 70%, transparent)",
+      cursor: "pointer",
+    },
+    ".cm-note-comment-active": { backgroundColor: "color-mix(in srgb, #f5b400 40%, transparent)" },
     ".cm-scroller": {
       overflow: "auto",
       // Driven by CSS variables so the Settings font applies live, without
@@ -1867,6 +1877,13 @@ function buildDecorations(view: EditorView, notePath: string): DecorationSet {
           if ((name === "LinkMark" || name === "URL") && parent.name !== "Link") return;
           // Brackets of a wikilink, or of a `[text]` that isn't a link, stay visible.
           if (name === "LinkMark" && (inWiki(parent.from, parent.to) || !linkHref(view.state, parent, defs))) return;
+          // Only the address after `](` is hidden. A URL written as the link's
+          // text (`[https://…](…)`) is a URL node in the Link too, and is the
+          // very text that shows.
+          if (name === "URL") {
+            const close = parent.getChildren("LinkMark").find((m) => doc.sliceString(m.from, m.to) === "]");
+            if (!close || node.from < close.from) return;
+          }
           if (editing(parent.from, parent.to)) return;
 
           let end = node.to;
@@ -2076,8 +2093,14 @@ const CodeMirrorEditor = forwardRef<EditorHandle, Props>(function CodeMirrorEdit
         view.focus();
         requestTranslate(view);
       },
+      addNote: () => {
+        const view = viewRef.current;
+        if (!view) return;
+        view.focus();
+        commentOnSelection(view, notePath);
+      },
     }),
-    [],
+    [notePath],
   );
 
   const [compartment] = useState(() => new Compartment());
@@ -2112,6 +2135,8 @@ const CodeMirrorEditor = forwardRef<EditorHandle, Props>(function CodeMirrorEdit
         themeGenField,
         agentField,
         collabDecorations,
+        commentMarks(notePath),
+        keymap.of([{ key: "Mod-Alt-m", run: (v) => (commentOnSelection(v, notePath), true) }]),
         EditorView.lineWrapping,
         markdown({ base: markdownLanguage, codeLanguages: languages }),
         syntaxHighlighting(highlightStyle),

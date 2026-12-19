@@ -8,7 +8,7 @@ import {
   type ViewUpdate,
   keymap,
 } from "@codemirror/view";
-import { pawProblem, rephrase, restoreDiacritics, translate } from "../lib/api";
+import { aiProblem, rephrase, restoreDiacritics, translate } from "../lib/api";
 import { onlyAccentsChanged } from "../lib/diacritics";
 
 // --- Agent working region -------------------------------------------------
@@ -187,10 +187,7 @@ function flash(view: EditorView, at: number, label: string, tone: "note" | "erro
 
 function failureLabel(e: unknown): string {
   const text = typeof e === "string" ? e : e instanceof Error ? e.message : "";
-  const problem = pawProblem(text);
-  if (problem === "missing") return "Paw isn't running";
-  if (problem === "outdated") return "Paw needs an update";
-  if (problem === "no-model") return "No model in Paw";
+  if (aiProblem(text)) return "No AI provider — see Settings › AI";
   if (text.startsWith("The selection is too long")) return "Selection too long";
   if (text.startsWith("The model didn't answer with just")) return "No clean answer — nothing changed";
   return "AI request failed";

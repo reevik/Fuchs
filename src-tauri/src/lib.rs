@@ -1,7 +1,10 @@
+mod agent;
+mod ai;
+mod chats;
+mod fonts;
 mod commands;
 mod fs_vault;
 mod llm;
-mod paw;
 mod reorganize;
 
 use std::sync::Mutex;
@@ -24,21 +27,9 @@ pub struct VaultRef {
 pub struct AppState {
     pub vaults: Mutex<Vec<VaultRef>>,
     pub vaults_path: std::path::PathBuf,
-    /// The Paw model Fuchs uses.
-    pub ai: Mutex<llm::AiSettings>,
+    /// The AI provider Fuchs uses, and each provider's model and address.
+    pub ai: Mutex<ai::AiSettings>,
     pub settings_path: std::path::PathBuf,
-}
-
-/// Reads the AI settings. Files from before Paw hold a provider and a model
-/// per provider, which mean nothing to Paw: they read as Paw's default.
-fn load_ai_settings(path: &std::path::Path) -> llm::AiSettings {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|c| serde_json::from_str::<serde_json::Value>(&c).ok())
-        .and_then(|v| Some(llm::AiSettings { model: v.get("model")?.as_str()?.to_string() }))
-        // A model from before Paw names no provider.
-        .filter(|a| a.model.contains('/'))
-        .unwrap_or_default()
 }
 
 fn load_vaults(path: &std::path::Path) -> Vec<VaultRef> {
@@ -246,8 +237,16 @@ pub fn run() {
                 true,
                 Some("CmdOrCtrl+Shift+F"),
             )?;
+            let ai_note = MenuItem::with_id(
+                handle,
+                "ai.note",
+                "Add Note to Selection",
+                true,
+                Some("CmdOrCtrl+Alt+M"),
+            )?;
             let ai_menu = SubmenuBuilder::new(handle, "AI")
                 .item(&ai_chat)
+                .item(&ai_note)
                 .separator()
                 .item(&ai_suggest)
                 .item(&ai_rephrase)
@@ -335,8 +334,11 @@ pub fn run() {
             let vaults_path = config_dir.join("vaults.json");
             let vaults = load_vaults(&vaults_path);
             let settings_path = config_dir.join("settings.json");
-            let ai = load_ai_settings(&settings_path);
-            app.manage(paw::Paw::new(&config_dir));
+            let ai = ai::AiSettings::load(&settings_path);
+            ai.apply();
+            agent::store::set_dir(config_dir.clone());
+            agent::mcp::set_config_dir(config_dir.clone());
+            app.manage(chats::ChatStore::new(config_dir.join("chats")));
 
             app.manage(AppState {
                 vaults: Mutex::new(vaults),
@@ -371,10 +373,28 @@ pub fn run() {
             commands::open_external,
             commands::read_image_data_url,
             commands::save_attachment,
-            commands::paw_status,
-            commands::open_paw,
-            commands::get_ai_settings,
-            commands::set_model,
+            commands::ai_status,
+            commands::set_ai_provider,
+            commands::ai_configure,
+            agent::ai_providers,
+            agent::ai_set_key,
+            agent::ai_delete_key,
+            agent::ai_models,
+            agent::ai_sign_in,
+            agent::ai_cancel_sign_in,
+            agent::ai_sign_out,
+            agent::mcp::mcp_list,
+            agent::mcp::mcp_add,
+            agent::mcp::mcp_update,
+            agent::mcp::mcp_remove,
+            agent::mcp::mcp_set_enabled,
+            agent::mcp::mcp_connect,
+            agent::mcp::mcp_config_file,
+            agent::mcp::mcp_sign_in,
+            agent::mcp::mcp_sign_out,
+            agent::mcp::mcp_needs_sign_in,
+            commands::open_mcp_config,
+            fonts::system_fonts,
             commands::suggest_improvements,
             commands::find_references,
             commands::rephrase,
@@ -382,6 +402,9 @@ pub fn run() {
             commands::chat_thread,
             commands::save_chat_thread,
             commands::clear_chat,
+            commands::note_comments,
+            commands::save_note_comments,
+            commands::comment_reply,
             commands::app_version,
             commands::note_signatures,
             commands::rate_notes,
@@ -395,16 +418,6 @@ pub fn run() {
             commands::read_hidden,
             commands::write_hidden,
         ])
-        .build(tauri::generate_context!())
-        .expect("error while building tauri application")
-        .run(|app, event| {
-            // The notes' chat sessions in Paw close with Fuchs (their
-            // conversations stay, and come back next time).
-            if let tauri::RunEvent::Exit = event {
-                let paw = app.state::<paw::Paw>();
-                tauri::async_runtime::block_on(async {
-                    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), paw.close_all()).await;
-                });
-            }
-        });
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
 }

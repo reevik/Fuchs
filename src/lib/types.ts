@@ -72,44 +72,23 @@ export interface ReferenceResult {
   references: Reference[];
 }
 
-/** One of Paw's model providers, as `paw_status` reports it. */
-export interface PawProvider {
-  id: string;
-  name: string;
-  kind: string;
-  connected: boolean;
-  /** One line from Paw, e.g. "signed in as octocat". */
-  status: string;
-  /** Plain ids, without the provider prefix. */
-  models: string[];
-}
-
 /**
- * Where Fuchs's AI stands. `ready`: Paw runs and has a model. `missing`: Paw
- * isn't running (or isn't installed). `outdated`: Paw runs but is too old for
- * Fuchs. `no-model`: Paw runs but no provider is connected in it yet.
+ * Where Fuchs's AI stands. `ready`: a provider is set up, and `provider`,
+ * `label` and `model` say which will answer. `no-provider`: none is yet.
+ * `preferred` is the provider picked in Settings › AI ("" = automatic).
  */
-export interface PawStatus {
-  status: "ready" | "missing" | "outdated" | "no-model";
-  providers: PawProvider[];
-  /** Paw's own default model, `provider/model`. */
-  default: string | null;
-  /** The model picked in Fuchs's Settings; "" means Paw's default. */
-  chosen: string;
-  /** The model requests will use, `provider/model`. */
-  using: string | null;
-  /** Where to get Paw. */
-  url: string;
-  installed: boolean;
+export interface AiStatus {
+  status: "ready" | "no-provider";
+  provider: string | null;
+  label: string | null;
+  model: string | null;
+  preferred: string;
+  /** The provider searches the web itself (References needs it). */
+  webSearch: boolean;
 }
 
-/** Mirrors the Rust `AiSettings`: the Paw model, `provider/model`, or "" for Paw's default. */
-export interface AiSettings {
-  model: string;
-}
-
-/** One message of a note's Editorial chat, as the panel shows it. Paw keeps
- *  the conversation itself; this is the thread the author reads. */
+/** One message of a note's Editorial chat, as the panel shows it. The thread
+ *  is also the conversation the agent is given. */
 export interface ChatMessage {
   role: "user" | "assistant";
   /** For a reply, the text the author reads — any edit block is stripped. */

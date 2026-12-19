@@ -9,14 +9,14 @@ import AiPanel from "./components/AiPanel";
 import Resizer from "./components/Resizer";
 import SettingsModal from "./components/SettingsView";
 import AboutModal from "./components/AboutModal";
-import PawNotice from "./components/PawNotice";
-import { readNote, setToolbarChecked, writeNote } from "./lib/api";
+import { OPEN_SETTINGS_EVENT, readNote, setToolbarChecked, writeNote } from "./lib/api";
 import { notifyVaultChanged } from "./lib/contentIndex";
 import { printNote } from "./lib/exportPdf";
 import { applyEditorFont, applyPanelFont, loadEditorFont, loadPanelFont } from "./lib/editorFont";
 import type { Vault } from "./lib/types";
 import { applyChanges, resolveEdits, type AgentEdit, type EditOutcome } from "./lib/agentEdits";
 import { forgetRating } from "./lib/vaultTamer";
+import { FOCUS_COMMENT_EVENT, NEW_COMMENT_EVENT } from "./lib/comments";
 import { frontmatter, noteTextChanged, setTags } from "./lib/labels";
 import "./App.css";
 
@@ -74,6 +74,33 @@ function App() {
   const [showToolbar, setShowToolbar] = useState(() => localStorage.getItem("view.toolbar") !== "0");
 
   // Sync the native View ▸ Toolbar checkmark to the persisted preference on start.
+  // A note started on a passage: the right panel opens (Notes takes the draft).
+  useEffect(() => {
+    const open = () => setRightCollapsed(false);
+    window.addEventListener(NEW_COMMENT_EVENT, open);
+    window.addEventListener(FOCUS_COMMENT_EVENT, open);
+    return () => {
+      window.removeEventListener(NEW_COMMENT_EVENT, open);
+      window.removeEventListener(FOCUS_COMMENT_EVENT, open);
+    };
+  }, []);
+
+  // "Set up AI…" and the like open Settings on a given tab.
+  useEffect(() => {
+    const open = (e: Event) => {
+      const tab = (e as CustomEvent<string>).detail;
+      try {
+        if (tab) localStorage.setItem("settings.tab", tab);
+      } catch {
+        /* opens on the last tab instead */
+      }
+      setShowSettings(false);
+      requestAnimationFrame(() => setShowSettings(true));
+    };
+    window.addEventListener(OPEN_SETTINGS_EVENT, open);
+    return () => window.removeEventListener(OPEN_SETTINGS_EVENT, open);
+  }, []);
+
   useEffect(() => {
     setToolbarChecked(showToolbar).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -534,6 +561,15 @@ function App() {
         },
       },
       {
+        id: "ai.note",
+        group: "AI",
+        title: "Add note to selection",
+        hint: "⌘⌥M",
+        disabled: !hasNote,
+        disabledReason: noNote,
+        run: () => editorApi.current?.addNote(),
+      },
+      {
         id: "ai.references",
         group: "AI",
         title: "Find references",
@@ -664,8 +700,7 @@ function App() {
         </>
       )}
 
-      <PawNotice />
-      {showSettings && <SettingsModal onClose={() => setShowSettings(false)} />}
+      {showSettings && <SettingsModal vault={activeVault?.path ?? null} onClose={() => setShowSettings(false)} />}
       {showAbout && <AboutModal onClose={() => setShowAbout(false)} />}
       {showPalette && (
         <CommandPalette
