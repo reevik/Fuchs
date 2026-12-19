@@ -21,7 +21,7 @@
       <img src="docs/screenshots/launcher.png" alt="The vault launcher: recent vaults, open a folder, or create a new vault">
     </td>
     <td width="50%">
-      <img src="docs/screenshots/editor-analyze.png" alt="A note in Live Preview beside the file tree, with the AI panel's Analyze review and click-to-apply edits">
+      <img src="docs/screenshots/editor-analyze.png" alt="A note in Live Preview beside the file tree, with the AI panel's four tabs: Editorial, Analyze, References and Notes">
     </td>
   </tr>
 </table>
