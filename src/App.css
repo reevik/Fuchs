@@ -1100,6 +1100,11 @@ select.field option {
   color: var(--accent);
   font-weight: 600;
 }
+/* The round bullet in place of `*`/`-`/`+`, a little larger than the text. */
+.cm-list-bullet {
+  display: inline-block;
+  transform: scale(1.25);
+}
 
 /* ---------------------------------------------------------------------------
    Markdown in the AI panels (rendered by components/Markdown.tsx). Compact:

@@ -1545,6 +1545,25 @@ function hrBlocks(state: EditorState): HrBlock[] {
   }));
 }
 
+/** The round bullet Live Preview shows in place of a list's `*`, `-` or `+`. */
+class BulletWidget extends WidgetType {
+  eq() {
+    return true;
+  }
+
+  toDOM() {
+    const span = document.createElement("span");
+    span.className = "cm-list-mark cm-list-bullet";
+    span.textContent = "•";
+    return span;
+  }
+
+  ignoreEvent() {
+    return false;
+  }
+}
+const bulletWidget = new BulletWidget();
+
 class HrWidget extends WidgetType {
   eq() {
     return true; // all rules render identically
@@ -1865,8 +1884,14 @@ function buildDecorations(view: EditorView, notePath: string): DecorationSet {
             }
           }
         } else if (name === "ListMark") {
-          // Tint just the bullet/number, not the item's text.
-          deco.push(Decoration.mark({ class: "cm-list-mark" }).range(node.from, node.to));
+          // A `*`, `-` or `+` bullet shows as a round bullet, and as typed while
+          // the cursor is on it. Numbers stay; either way only the mark is tinted.
+          const bulleted = node.node.parent?.parent?.name === "BulletList";
+          if (bulleted && !editing(node.from, node.to)) {
+            deco.push(Decoration.replace({ widget: bulletWidget }).range(node.from, node.to));
+          } else {
+            deco.push(Decoration.mark({ class: "cm-list-mark" }).range(node.from, node.to));
+          }
         } else if (name === "Link") {
           if (inWiki(node.from, node.to) || !linkHref(view.state, node.node, defs)) return;
           deco.push(Decoration.mark({ class: "cm-link" }).range(node.from, node.to));
