@@ -222,6 +222,14 @@ function scale(c: string, bg: string, fg: string): Record<string, string> {
   return Object.fromEntries(steps);
 }
 
+/** The app logo's tile: the accent, darkened until the white fox on it
+ *  stands out (a contrast of about 3:1 against white). */
+export function logoTile(accent: string): string {
+  let c = accent;
+  for (let t = 0.05; luminance(c) > 0.3 && t <= 0.6; t += 0.05) c = mix(accent, "#000000", t);
+  return c;
+}
+
 export function themeVars(t: Theme, opacity = settings.opacity): Record<string, string> {
   const dark = t.appearance === "dark";
   const bg = t.background;
@@ -240,6 +248,7 @@ export function themeVars(t: Theme, opacity = settings.opacity): Record<string, 
     "--accent-soft": rgba(a, dark ? 0.2 : 0.14),
     "--accent-glow": rgba(a, 0.4),
     "--accent-rgb": channels(a),
+    "--logo-tile": logoTile(a),
     "--text-primary": fg,
     "--text-secondary": mix(fg, bg, 0.33),
     "--text-tertiary": mix(fg, bg, 0.5),

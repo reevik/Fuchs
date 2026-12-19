@@ -1,3 +1,4 @@
+import AppLogo from "./AppLogo";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { appVersion, openExternal } from "../lib/api";
@@ -33,7 +34,7 @@ export default function AboutModal({ onClose }: { onClose: () => void }) {
     <>
       <Dialog onClose={onClose} label="About Fuchs" className="max-w-sm" active={!showLibraries}>
         <div className="px-8 pb-7 pt-8 text-center">
-          <img src="/app-logo.png" width={92} height={92} alt="" className="mx-auto" draggable={false} />
+          <AppLogo size={92} />
           <h2 className="mt-2 text-[20px] font-semibold tracking-tight text-[var(--text-primary)]">Fuchs</h2>
           <p className="mt-0.5 text-[12px] tabular-nums text-[var(--text-tertiary)]">Version {version ?? "…"}</p>
           <p className="mt-3 text-[13px] text-[var(--text-secondary)]">An agentic markdown editor by Reevik.</p>

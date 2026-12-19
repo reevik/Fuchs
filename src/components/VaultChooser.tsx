@@ -1,3 +1,4 @@
+import AppLogo from "./AppLogo";
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -74,7 +75,7 @@ export default function VaultChooser({ onOpen }: Props) {
       <div className="relative flex flex-1 items-center justify-center px-8 pb-16" data-tauri-drag-region>
         <div className="rise w-full max-w-sm">
           <div className="mb-6 text-center">
-            <AppLogo />
+            <AppLogo size={88} alt="Fuchs" />
             <p className="mt-3 text-[13px] text-[var(--text-secondary)]">Open a vault to start writing.</p>
           </div>
 
@@ -157,13 +158,6 @@ export default function VaultChooser({ onOpen }: Props) {
       </div>
     </div>
   );
-}
-
-/** The transparent quill. The Dock uses the same artwork on its black tile
- *  (src-tauri/app-icon.png); on the launcher's own background the bare quill
- *  reads better than a tile within a page. */
-function AppLogo() {
-  return <img src="/app-logo.png" width={88} height={88} alt="Fuchs" className="mx-auto" draggable={false} />;
 }
 
 function VaultIcon() {
