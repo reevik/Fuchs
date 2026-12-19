@@ -4,6 +4,42 @@ All notable changes to Fuchs (called Reevik until 1.8.0) are recorded here. The 
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.0] — 2026-12-19
+
+### Added
+
+- **A built-in AI agent — Paw is no longer needed.** Sign in or add a key in
+  **Settings › AI**: Anthropic API, Claude Pro/Max, ChatGPT, GitHub Copilot,
+  OpenRouter, OpenAI, or any OpenAI-compatible server (local models included).
+  Keys and sign-ins are kept in the macOS keychain. Pick a provider and model
+  there, or leave it on Automatic. Prompt caching is on, so long chats resend
+  less.
+- **The Editorial chat can look through your vault.** It lists, searches and
+  reads other notes when your question needs them, and says what it's doing
+  ("Reading notes…"). Hidden notes are never visible to it.
+- **MCP servers.** Add them in **Settings › MCP Servers** (or edit the JSON),
+  and the Editorial chat can use their tools.
+- **References work again.** They come from a live web search with the
+  provider's own search: Claude, ChatGPT, OpenAI and OpenRouter. On Copilot and
+  local models the panel says so and links to Settings › AI.
+- **Notes — comments on your text.** Select a passage and press **⌘⌥M** (or
+  AI › Add Note to Selection) to leave a note on it, as in Confluence. Notes
+  appear in a new **Notes** tab and the passage is highlighted. The AI answers
+  the notes that are tasks for it ("shorten this", "is this right?"), and can
+  offer a new version of the passage to apply with one click; notes you leave
+  for yourself it leaves alone. Notes can be replied to, resolved and deleted,
+  and follow the passage as you edit.
+- **Any installed font.** The font menus in **Settings › Fonts** list every
+  font on your Mac, grouped into serif, sans serif and monospaced.
+- **A new app icon.** Inside the app, the logo takes your theme's colour.
+
+### Fixed
+
+- **Opening a vault in iCloud no longer freezes the window.** Files are read
+  in the background, and the sidebar shows a loading animation meanwhile.
+- **A link whose text is itself a web address no longer disappears** in Live
+  Preview, as in `[https://example.com/page](https://example.com/page)`.
+
 ## [2.0.5] — 2026-12-11
 
 ### Fixed
